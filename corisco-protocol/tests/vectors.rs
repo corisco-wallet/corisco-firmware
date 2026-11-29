@@ -98,7 +98,7 @@ fn responses() -> Vec<(String, Response)> {
             Response::SubtractSplitAndEncrypt { shares: vec![share()], secret_cipher: bytes(100, 4) },
         ),
         // model_id 300 exercises a 2-byte varint.
-        ("DeviceInfo".into(), Response::DeviceInfo(DeviceInfo::new(300, "Corisco T-Display-S3", "0.2.0"))),
+        ("DeviceInfo".into(), Response::DeviceInfo(DeviceInfo::new(300, "Corisco T-Display-S3", "9.8.7"))),
     ]
 }
 

@@ -2345,11 +2345,11 @@
       }
     },
     {
-      "hex": "07ac0214436f726973636f20542d446973706c61792d533305302e322e3001",
+      "hex": "07ac0214436f726973636f20542d446973706c61792d533305392e382e3701",
       "name": "DeviceInfo",
       "value": {
         "DeviceInfo": {
-          "firmware_version": "0.2.0",
+          "firmware_version": "9.8.7",
           "model_id": 300,
           "model_name": "Corisco T-Display-S3",
           "protocol_version": 1
