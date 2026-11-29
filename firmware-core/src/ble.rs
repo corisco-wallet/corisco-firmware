@@ -20,8 +20,8 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
+pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
 use corisco_protocol::{KeyDerivationRef, Request, Response, ShareWire};
-pub use corisco_protocol::{REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
 
 use crate::pending::{AuthorizedLeaves, PendingStore};
 
@@ -153,6 +153,7 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetDepositPublicKey => {
             Response::PublicKey { public_key: roots.deposit.public_key_compressed().to_vec() }
         }
+        Request::GetDeviceInfo => Response::DeviceInfo(signer.device_info.clone()),
         Request::SubtractAndSplitSecretWithProofs { first, second, threshold, num_shares } => {
             return defer(Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
@@ -201,6 +202,7 @@ struct Signer {
     work_tx: mpsc::Sender<DeferredRequest>,
     /// The on-device blind signing setting; `true` auto-signs every `Sign` regardless of the app's flag.
     blind_signing: Arc<AtomicBool>,
+    device_info: DeviceInfo,
 }
 
 /// Set while an indication is unconfirmed; `on_notify_tx` clears it so the next frame can go.
@@ -571,6 +573,7 @@ pub enum BleStatus {
 }
 
 /// Starts the GATT service and blocks forever. Failed sends to the UI are logged, never fatal.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     roots: SparkKeyRoots,
     passkey_tx: mpsc::Sender<PasskeyDisplay>,
@@ -579,6 +582,7 @@ pub fn run(
     status_tx: mpsc::Sender<BleStatus>,
     blind_signing: Arc<AtomicBool>,
     pairing_done_tx: mpsc::Sender<()>,
+    device_info: DeviceInfo,
 ) -> anyhow::Result<()> {
     let device = BLEDevice::take();
 
@@ -594,6 +598,7 @@ pub fn run(
         confirm_tx,
         work_tx,
         blind_signing,
+        device_info,
     });
 
     let server = device.get_server();

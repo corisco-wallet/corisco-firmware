@@ -55,6 +55,7 @@ fn requests() -> Vec<(String, Request)> {
         ("SignEcdsaIdentity/compact".into(), Request::SignEcdsaIdentity { message: bytes(32, 1), compact: true }),
         ("SignEcdsaIdentity/der".into(), Request::SignEcdsaIdentity { message: bytes(32, 1), compact: false }),
         ("DecryptEciesToPublicKey".into(), Request::DecryptEciesToPublicKey { ciphertext: bytes(200, 3) }),
+        ("GetDeviceInfo".into(), Request::GetDeviceInfo),
     ];
     for (name, d) in derivations() {
         v.push((
@@ -96,6 +97,8 @@ fn responses() -> Vec<(String, Response)> {
             "SubtractSplitAndEncrypt".into(),
             Response::SubtractSplitAndEncrypt { shares: vec![share()], secret_cipher: bytes(100, 4) },
         ),
+        // model_id 300 exercises a 2-byte varint.
+        ("DeviceInfo".into(), Response::DeviceInfo(DeviceInfo::new(300, "Corisco T-Display-S3", "9.8.7"))),
     ]
 }
 
@@ -113,7 +116,8 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Request::SignEcdsaIdentity { .. }
         | Request::SubtractAndSplitSecretWithProofs { .. }
         | Request::DecryptEciesToPublicKey { .. }
-        | Request::SubtractSplitAndEncrypt { .. } => {}
+        | Request::SubtractSplitAndEncrypt { .. }
+        | Request::GetDeviceInfo => {}
     }
     match resp {
         Response::Commit { .. }
@@ -122,7 +126,8 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Response::Signature { .. }
         | Response::Error { .. }
         | Response::Shares { .. }
-        | Response::SubtractSplitAndEncrypt { .. } => {}
+        | Response::SubtractSplitAndEncrypt { .. }
+        | Response::DeviceInfo(_) => {}
     }
 }
 
