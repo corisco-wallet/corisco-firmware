@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.3...v0.1.4) - 2026-11-29
+
+### Added
+
+- *(protocol)* report device model and firmware version ([#26](https://github.com/corisco-wallet/corisco-firmware/pull/26))
+- *(firmware)* animate working screen with spinning gear ([#25](https://github.com/corisco-wallet/corisco-firmware/pull/25))
+
+### Other
+
+- Feat/power button ([#24](https://github.com/corisco-wallet/corisco-firmware/pull/24))
+
 ## [0.1.3](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.2...v0.1.3) - 2026-10-31
 
 ### Added
