@@ -23,6 +23,10 @@ use std::sync::{mpsc, Arc};
 /// and fits the ~76KB largest internal block left at this point (128KB never did).
 const BOOT_WORKER_STACK: usize = 48 * 1024;
 
+/// Reported to the app over BLE; never reuse a model id for different hardware.
+const MODEL_ID: u16 = 1;
+const MODEL_NAME: &str = "Corisco T-Display-S3";
+
 fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
     EspLogger::initialize_default();
@@ -136,9 +140,17 @@ fn main() -> anyhow::Result<()> {
         std::thread::Builder::new()
             .stack_size(16384)
             .spawn(move || {
-                if let Err(e) =
-                    ble::run(roots, passkey_tx, confirm_tx, work_tx, status_tx, blind_signing, pairing_done_tx)
-                {
+                let device_info = ble::DeviceInfo::new(MODEL_ID, MODEL_NAME, env!("CARGO_PKG_VERSION"));
+                if let Err(e) = ble::run(
+                    roots,
+                    passkey_tx,
+                    confirm_tx,
+                    work_tx,
+                    status_tx,
+                    blind_signing,
+                    pairing_done_tx,
+                    device_info,
+                ) {
                     log::error!("ble: run failed: {e:?}");
                 }
             })

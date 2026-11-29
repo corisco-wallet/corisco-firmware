@@ -90,6 +90,7 @@ decline it returns an error and signs nothing.
 | `Commit`, `GetLeafPublicKey`, `GetIdentityPublicKey`, `GetDepositPublicKey` | None (no fund-moving signature) |
 | `SignSchnorrIdentity`, `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
 | `SubtractAndSplitSecretWithProofs`, `SubtractSplitAndEncrypt`, `DecryptEciesToPublicKey` | None (key plumbing; the `Sign` that follows is gated) |
+| `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |
 
 Wire framing, the deferred-work design and stack-size constraints are
 documented in the module comments of `firmware-core/src/ble.rs`.

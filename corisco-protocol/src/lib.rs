@@ -80,6 +80,8 @@ pub enum Request {
         threshold: u32,
         num_shares: u32,
     },
+    /// Firmware without this variant answers `Response::Error`; the app treats that as legacy.
+    GetDeviceInfo,
 }
 
 /// Mirrors the SDK's `KeyDerivation` union.
@@ -132,6 +134,30 @@ pub enum Response {
     Error { message: String },
     Shares { shares: Vec<ShareWire> },
     SubtractSplitAndEncrypt { shares: Vec<ShareWire>, secret_cipher: Vec<u8> },
+    DeviceInfo(DeviceInfo),
+}
+
+/// Identifies the hardware model and firmware so the app can gate features and suggest updates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// Stable per board; the app keys feature support on it. 1 = LilyGo T-Display-S3.
+    pub model_id: u16,
+    /// Shown by apps that don't know `model_id` yet.
+    pub model_name: String,
+    /// Semver of the firmware release.
+    pub firmware_version: String,
+    pub protocol_version: u16,
+}
+
+impl DeviceInfo {
+    pub fn new(model_id: u16, model_name: impl Into<String>, firmware_version: impl Into<String>) -> Self {
+        Self {
+            model_id,
+            model_name: model_name.into(),
+            firmware_version: firmware_version.into(),
+            protocol_version: PROTOCOL_VERSION,
+        }
+    }
 }
 
 #[cfg(test)]
