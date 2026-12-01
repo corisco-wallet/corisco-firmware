@@ -997,6 +997,11 @@
       "value": "GetDeviceInfo"
     },
     {
+      "hex": "0b",
+      "name": "ConfirmLogin",
+      "value": "ConfirmLogin"
+    },
+    {
       "hex": "0700066c6561662d31010203",
       "name": "SubtractAndSplitSecretWithProofs/Leaf",
       "value": {
@@ -2353,6 +2358,33 @@
           "model_id": 300,
           "model_name": "Corisco T-Display-S3",
           "protocol_version": 1
+        }
+      }
+    },
+    {
+      "hex": "0800",
+      "name": "LoginResult/Approved",
+      "value": {
+        "LoginResult": {
+          "outcome": "Approved"
+        }
+      }
+    },
+    {
+      "hex": "0801",
+      "name": "LoginResult/Declined",
+      "value": {
+        "LoginResult": {
+          "outcome": "Declined"
+        }
+      }
+    },
+    {
+      "hex": "0802",
+      "name": "LoginResult/TimedOut",
+      "value": {
+        "LoginResult": {
+          "outcome": "TimedOut"
         }
       }
     }

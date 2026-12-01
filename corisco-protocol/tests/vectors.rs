@@ -56,6 +56,7 @@ fn requests() -> Vec<(String, Request)> {
         ("SignEcdsaIdentity/der".into(), Request::SignEcdsaIdentity { message: bytes(32, 1), compact: false }),
         ("DecryptEciesToPublicKey".into(), Request::DecryptEciesToPublicKey { ciphertext: bytes(200, 3) }),
         ("GetDeviceInfo".into(), Request::GetDeviceInfo),
+        ("ConfirmLogin".into(), Request::ConfirmLogin),
     ];
     for (name, d) in derivations() {
         v.push((
@@ -99,6 +100,9 @@ fn responses() -> Vec<(String, Response)> {
         ),
         // model_id 300 exercises a 2-byte varint.
         ("DeviceInfo".into(), Response::DeviceInfo(DeviceInfo::new(300, "Corisco T-Display-S3", "9.8.7"))),
+        ("LoginResult/Approved".into(), Response::LoginResult { outcome: LoginOutcome::Approved }),
+        ("LoginResult/Declined".into(), Response::LoginResult { outcome: LoginOutcome::Declined }),
+        ("LoginResult/TimedOut".into(), Response::LoginResult { outcome: LoginOutcome::TimedOut }),
     ]
 }
 
@@ -117,7 +121,8 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Request::SubtractAndSplitSecretWithProofs { .. }
         | Request::DecryptEciesToPublicKey { .. }
         | Request::SubtractSplitAndEncrypt { .. }
-        | Request::GetDeviceInfo => {}
+        | Request::GetDeviceInfo
+        | Request::ConfirmLogin => {}
     }
     match resp {
         Response::Commit { .. }
@@ -127,7 +132,8 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Response::Error { .. }
         | Response::Shares { .. }
         | Response::SubtractSplitAndEncrypt { .. }
-        | Response::DeviceInfo(_) => {}
+        | Response::DeviceInfo(_)
+        | Response::LoginResult { .. } => {}
     }
 }
 
