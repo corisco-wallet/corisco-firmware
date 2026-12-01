@@ -230,7 +230,7 @@ export component AppWindow inherits Window {
 
     // 0=Welcome 1=Mnemonic 2=Pin 3=Home 4=SignConfirm 5=Wiped 6=Working
     // 7=Pairing 8=WordCount 9=WordEntry 10=FactoryResetConfirm 11=Settings
-    // 12=ConfirmationBetaNotice 13=PowerOff
+    // 12=ConfirmationBetaNotice 13=PowerOff 14=LoginConfirm
     in-out property <int> screen: 0;
 
     // SecurityIOCap::DisplayOnly: the passkey must be shown here (ble.rs's on_passkey_request).
@@ -285,8 +285,8 @@ export component AppWindow inherits Window {
     callback mnemonic-prev-page-pressed();
     callback pin-digit-pressed(int);
     callback pin-backspace-pressed();
-    callback sign-accept-pressed();
-    callback sign-decline-pressed();
+    callback prompt-accept-pressed();
+    callback prompt-decline-pressed();
     callback letter-pressed(int);
     callback suggestion-pressed(int);
     callback word-entry-backspace-pressed();
@@ -518,11 +518,11 @@ export component AppWindow inherits Window {
         HorizontalLayout {
             PrimaryButton {
                 text: "Accept";
-                clicked => { root.sign-accept-pressed(); }
+                clicked => { root.prompt-accept-pressed(); }
             }
             OutlineButton {
                 text: "Decline";
-                clicked => { root.sign-decline-pressed(); }
+                clicked => { root.prompt-decline-pressed(); }
             }
         }
     }
@@ -796,6 +796,39 @@ export component AppWindow inherits Window {
         PrimaryButton {
             text: "OK";
             clicked => { root.confirmation-beta-ok-pressed(); }
+        }
+    }
+
+    // Fixed wording only: the device can't verify anything the app says about itself.
+    if root.screen == 14: VerticalLayout {
+        VerticalLayout {
+            alignment: center;
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: "Allow login?";
+                color: Theme.accent;
+                font-size: 20px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "A paired phone wants to open this wallet.";
+                color: Theme.text-secondary;
+                font-size: 14px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            PrimaryButton {
+                text: "Allow";
+                clicked => { root.prompt-accept-pressed(); }
+            }
+            OutlineButton {
+                text: "Reject";
+                clicked => { root.prompt-decline-pressed(); }
+            }
         }
     }
 

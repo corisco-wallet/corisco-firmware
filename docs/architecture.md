@@ -30,9 +30,35 @@ PIN-encrypted seed blob at boot. `BleHardwareSigner` implements the SDK's
 The phone must have a bonded BLE connection (passkey shown on the device
 screen) before any flow below can run.
 
+## Login
+
+Each connection starts locked. Until the user taps **Allow** on the device,
+it only answers `GetDeviceInfo`; even the wallet's public key needs an
+approved login. The device enforces this, so an app can't skip it. Blind
+signing doesn't affect it, and there's no setting to turn it off. The rules
+are in `corisco-protocol/src/login.rs`.
+
+- The app sends `ConfirmLogin` each time the user selects a wallet. This
+  revokes any earlier approval, because the phone can keep the BLE link open
+  after the app disconnects. The answer is `LoginResult`.
+- Apps that predate `ConfirmLogin` still work: their first wallet request
+  triggers the prompt and is held until the user answers. If refused, it
+  gets an `Error`.
+- One approval covers the rest of the connection. Rejecting, or not
+  answering within 60 seconds, refuses everything without asking again until
+  the phone reconnects.
+- Disconnecting ends the session and closes any login or payment prompt.
+  Prompts and replies belong to a session, not a BLE connection handle,
+  because handles are reused. A late answer can't approve a new connection,
+  and leftover work is dropped.
+
+**Limits:** the device can't tell which app on the phone is asking. Apps can
+share a BLE link, so another app on the phone could use an approved one. The
+login doesn't replace confirming payments on the device.
+
 ## Receiving
 
-Receiving needs no tap on the device. Claiming an incoming transfer is
+Once logged in, receiving needs no tap on the device. Claiming an incoming transfer is
 internal protocol plumbing, not a spend.
 
 1. The app creates an invoice through the SDK (no signer involved).
@@ -84,6 +110,8 @@ decline it returns an error and signs nothing.
 
 ## Requests at a glance
 
+Everything except `GetDeviceInfo` also needs an approved login (see [Login](#login)).
+
 | Request | Confirmation |
 |---|---|
 | `Sign` | Prompts unless the leaf was claimed on this device and the app sent `false` (and never when blind signing is on, the default) |
@@ -91,6 +119,7 @@ decline it returns an error and signs nothing.
 | `SignSchnorrIdentity`, `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
 | `SubtractAndSplitSecretWithProofs`, `SubtractSplitAndEncrypt`, `DecryptEciesToPublicKey` | None (key plumbing; the `Sign` that follows is gated) |
 | `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |
+| `ConfirmLogin` | Always prompts, unless a login is already waiting or was refused on this connection |
 
 Wire framing, the deferred-work design and stack-size constraints are
 documented in the module comments of `firmware-core/src/ble.rs`.

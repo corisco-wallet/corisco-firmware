@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod login;
+
 /// Bumped only on a wire-breaking change (a variant's bytes or position changed, or one was
 /// removed); appending a variant doesn't bump it.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -82,6 +84,9 @@ pub enum Request {
     },
     /// Firmware without this variant answers `Response::Error`; the app treats that as legacy.
     GetDeviceInfo,
+    /// Asks the user to allow this connection, even if it was already allowed. The device enforces
+    /// the login either way, see [`login`].
+    ConfirmLogin,
 }
 
 /// Mirrors the SDK's `KeyDerivation` union.
@@ -127,14 +132,42 @@ pub struct ShareWire {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Response {
-    Commit { commitment_id: u32, hiding: Vec<u8>, binding: Vec<u8> },
-    Sign { signature_share: Vec<u8> },
-    PublicKey { public_key: Vec<u8> },
-    Signature { signature: Vec<u8> },
-    Error { message: String },
-    Shares { shares: Vec<ShareWire> },
-    SubtractSplitAndEncrypt { shares: Vec<ShareWire>, secret_cipher: Vec<u8> },
+    Commit {
+        commitment_id: u32,
+        hiding: Vec<u8>,
+        binding: Vec<u8>,
+    },
+    Sign {
+        signature_share: Vec<u8>,
+    },
+    PublicKey {
+        public_key: Vec<u8>,
+    },
+    Signature {
+        signature: Vec<u8>,
+    },
+    Error {
+        message: String,
+    },
+    Shares {
+        shares: Vec<ShareWire>,
+    },
+    SubtractSplitAndEncrypt {
+        shares: Vec<ShareWire>,
+        secret_cipher: Vec<u8>,
+    },
     DeviceInfo(DeviceInfo),
+    /// Only ever answers `ConfirmLogin`: older apps can't decode it.
+    LoginResult {
+        outcome: LoginOutcome,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginOutcome {
+    Approved,
+    Declined,
+    TimedOut,
 }
 
 /// Identifies the hardware model and firmware so the app can gate features and suggest updates.

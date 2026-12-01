@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use corisco_crypto_core::frost::{NonceCommitment, SigningCommitments, SigningNonces};
 use corisco_crypto_core::SparkKeyRoots;
@@ -20,8 +21,9 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
+use corisco_protocol::login::{self, Access, LoginGate, PromptId, SessionId};
 pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
-use corisco_protocol::{KeyDerivationRef, Request, Response, ShareWire};
+use corisco_protocol::{KeyDerivationRef, LoginOutcome, Request, Response, ShareWire};
 
 use crate::pending::{AuthorizedLeaves, PendingStore};
 
@@ -59,6 +61,23 @@ fn share_wire(vs: corisco_crypto_core::vss::VerifiableSecretShare) -> ShareWire 
 
 fn err(message: impl std::fmt::Display) -> Response {
     Response::Error { message: message.to_string() }
+}
+
+/// Every decoded request goes through here: nothing reaches `handle_request` before the login gate.
+/// Never waits for the user, since it runs on the NimBLE host task.
+fn admit_request(signer: &Arc<Signer>, responder: ResponseChannel, request: Request) -> Option<Response> {
+    let access = signer.login.lock().unwrap().check(responder.conn_handle, &request);
+    match access {
+        Access::Allow => handle_request(signer, responder, request),
+        Access::Reject(response) => Some(response),
+        Access::Prompt(prompt) => {
+            let login = Box::new(LoginConfirmationRequest { prompt, request, signer: signer.clone(), responder });
+            if signer.confirm_tx.send(Confirmation::Login(login)).is_err() {
+                return Some(err("no confirmation receiver (UI thread gone?)"));
+            }
+            None
+        }
+    }
 }
 
 /// Returns `None` when the work is deferred: fresh EC math overflows the NimBLE host task's stack,
@@ -139,7 +158,7 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             let claim_authorized = signer.claimed_leaves.lock().unwrap().is_authorized(&confirm_req.leaf_id);
             let needs_prompt = requires_confirmation || !claim_authorized;
             if needs_prompt && !signer.blind_signing.load(Ordering::Relaxed) {
-                if signer.confirm_tx.send(confirm_req).is_err() {
+                if signer.confirm_tx.send(Confirmation::Sign(confirm_req)).is_err() {
                     return Some(err("no confirmation receiver (UI thread gone?)"));
                 }
             } else if signer.work_tx.send(DeferredRequest(Work::AutoSign { req: confirm_req })).is_err() {
@@ -154,6 +173,7 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             Response::PublicKey { public_key: roots.deposit.public_key_compressed().to_vec() }
         }
         Request::GetDeviceInfo => Response::DeviceInfo(signer.device_info.clone()),
+        Request::ConfirmLogin => err("ConfirmLogin is answered by the login gate"),
         Request::SubtractAndSplitSecretWithProofs { first, second, threshold, num_shares } => {
             return defer(Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
@@ -198,7 +218,8 @@ struct Signer {
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
     claimed_leaves: Mutex<AuthorizedLeaves>,
-    confirm_tx: mpsc::Sender<Box<SignConfirmationRequest>>,
+    login: Arc<Mutex<LoginGate>>,
+    confirm_tx: mpsc::Sender<Confirmation>,
     work_tx: mpsc::Sender<DeferredRequest>,
     /// The on-device blind signing setting; `true` auto-signs every `Sign` regardless of the app's flag.
     blind_signing: Arc<AtomicBool>,
@@ -218,20 +239,86 @@ struct ResponseChannel {
     indicate_state: Arc<Mutex<IndicateState>>,
     indicate_cv: Arc<Condvar>,
     conn_handle: u16,
+    login: Arc<Mutex<LoginGate>>,
+    /// Connection handles get reused, so this is what ties an answer to its own connection.
+    session: SessionId,
 }
 
 impl ResponseChannel {
+    fn is_live(&self) -> bool {
+        self.login.lock().unwrap().is_current(self.session)
+    }
+
     fn send(&self, response: &Response) {
         match postcard::to_allocvec(response) {
-            Ok(encoded) => send_response_frames(
-                &self.response_characteristic,
-                &self.indicate_state,
-                &self.indicate_cv,
-                self.conn_handle,
-                &encoded,
-            ),
+            Ok(encoded) => send_response_frames(self, &encoded),
             Err(e) => log::warn!("ble: failed to encode response: {e:?}"),
         }
+    }
+}
+
+/// Something the user has to accept or decline on the device.
+pub enum Confirmation {
+    Login(Box<LoginConfirmationRequest>),
+    Sign(Box<SignConfirmationRequest>),
+}
+
+impl Confirmation {
+    /// `false` once the connection that asked is gone; the prompt must then be dropped unanswered.
+    pub fn is_live(&self) -> bool {
+        match self {
+            Self::Login(req) => req.responder.is_live(),
+            Self::Sign(req) => req.responder.is_live(),
+        }
+    }
+
+    /// How long the user has to answer before `time_out` must be called.
+    pub fn timeout(&self) -> Option<Duration> {
+        match self {
+            Self::Login(_) => Some(login::LOGIN_TIMEOUT),
+            Self::Sign(_) => None,
+        }
+    }
+
+    /// Called from the UI thread.
+    pub fn complete(self, accept: bool) {
+        match self {
+            Self::Login(req) if accept => complete_login(*req, LoginOutcome::Approved),
+            Self::Login(req) => complete_login(*req, LoginOutcome::Declined),
+            Self::Sign(req) => complete_sign(req, accept),
+        }
+    }
+
+    /// Called from the UI thread.
+    pub fn time_out(self) {
+        match self {
+            Self::Login(req) => complete_login(*req, LoginOutcome::TimedOut),
+            Self::Sign(req) => complete_sign(req, false),
+        }
+    }
+}
+
+/// The request that triggered a login prompt, held until the user answers.
+pub struct LoginConfirmationRequest {
+    prompt: PromptId,
+    request: Request,
+    signer: Arc<Signer>,
+    responder: ResponseChannel,
+}
+
+fn complete_login(login: LoginConfirmationRequest, outcome: LoginOutcome) {
+    let LoginConfirmationRequest { prompt, request, signer, responder } = login;
+    let resolved = signer.login.lock().unwrap().resolve(prompt, outcome);
+    if !resolved {
+        return;
+    }
+    let response = match (request, outcome) {
+        (Request::ConfirmLogin, outcome) => Some(Response::LoginResult { outcome }),
+        (request, LoginOutcome::Approved) => handle_request(&signer, responder.clone(), request),
+        (_, outcome) => Some(login::refusal(outcome)),
+    };
+    if let Some(response) = response {
+        responder.send(&response);
     }
 }
 
@@ -250,8 +337,11 @@ pub struct SignConfirmationRequest {
     responder: ResponseChannel,
 }
 
-/// Signs on accept or answers with an error on decline; called from the UI thread.
-pub fn complete_sign(req: Box<SignConfirmationRequest>, accept: bool) {
+/// Signs on accept or answers with an error on decline.
+fn complete_sign(req: Box<SignConfirmationRequest>, accept: bool) {
+    if !req.responder.is_live() {
+        return;
+    }
     let response = if !accept {
         err("declined on device")
     } else {
@@ -323,8 +413,27 @@ enum Work {
     },
 }
 
-/// Runs deferred work on the main thread, whose stack is sized for curve math.
+impl Work {
+    fn responder(&self) -> &ResponseChannel {
+        match self {
+            Self::Commit { responder, .. }
+            | Self::GetLeafPublicKey { responder, .. }
+            | Self::SignSchnorrIdentity { responder, .. }
+            | Self::SignEcdsaIdentity { responder, .. }
+            | Self::SubtractAndSplitSecretWithProofs { responder, .. }
+            | Self::DecryptEciesToPublicKey { responder, .. }
+            | Self::SubtractSplitAndEncrypt { responder, .. } => responder,
+            Self::AutoSign { req } => &req.responder,
+        }
+    }
+}
+
+/// Runs deferred work on the main thread, whose stack is sized for curve math. Work left over from
+/// an earlier connection is dropped: its login doesn't cover the current one.
 pub fn run_deferred(req: DeferredRequest) {
+    if !req.0.responder().is_live() {
+        return;
+    }
     match req.0 {
         Work::Commit { signer, responder } => {
             let response = match corisco_crypto_core::frost::frost_commit(&signer.roots.identity.private_key) {
@@ -455,13 +564,9 @@ pub fn run_deferred(req: DeferredRequest) {
 }
 
 /// Sends `payload` as MTU-sized indications, blocking until each one is confirmed.
-fn send_response_frames(
-    characteristic: &Arc<NimbleMutex<BLECharacteristic>>,
-    indicate_state: &Mutex<IndicateState>,
-    indicate_cv: &Condvar,
-    conn_handle: u16,
-    payload: &[u8],
-) {
+fn send_response_frames(channel: &ResponseChannel, payload: &[u8]) {
+    let ResponseChannel { response_characteristic, indicate_state, indicate_cv, conn_handle, .. } = channel;
+    let conn_handle = *conn_handle;
     let mtu = unsafe { esp_idf_svc::sys::ble_att_mtu(conn_handle) };
     let mtu = if mtu == 0 { DEFAULT_ATT_MTU } else { mtu };
     let chunk_size = mtu.saturating_sub(ATT_OVERHEAD).max(1) as usize;
@@ -488,8 +593,12 @@ fn send_response_frames(
         while state.awaiting_confirm {
             state = indicate_cv.wait(state).unwrap();
         }
+        // Checked per frame: the wait above can outlast the connection.
+        if !channel.is_live() {
+            return;
+        }
         {
-            let mut c = characteristic.lock();
+            let mut c = response_characteristic.lock();
             c.set_value(&frame);
             state.awaiting_confirm = true;
             if let Err(e) = c.notify_with(&frame, conn_handle) {
@@ -547,10 +656,12 @@ fn on_request_frame(
         indicate_state: indicate_state.clone(),
         indicate_cv: indicate_cv.clone(),
         conn_handle,
+        login: signer.login.clone(),
+        session: signer.login.lock().unwrap().session(),
     };
 
     let response = match postcard::from_bytes::<Request>(&msg) {
-        Ok(req) => handle_request(signer, responder.clone(), req),
+        Ok(req) => admit_request(signer, responder.clone(), req),
         Err(e) => Some(err(format!("bad request framing/encoding: {e:?}"))),
     };
 
@@ -577,7 +688,7 @@ pub enum BleStatus {
 pub fn run(
     roots: SparkKeyRoots,
     passkey_tx: mpsc::Sender<PasskeyDisplay>,
-    confirm_tx: mpsc::Sender<Box<SignConfirmationRequest>>,
+    confirm_tx: mpsc::Sender<Confirmation>,
     work_tx: mpsc::Sender<DeferredRequest>,
     status_tx: mpsc::Sender<BleStatus>,
     blind_signing: Arc<AtomicBool>,
@@ -595,12 +706,14 @@ pub fn run(
         pending_commitments: Mutex::new(PendingStore::new()),
         next_commitment_id: AtomicU32::new(0),
         claimed_leaves: Mutex::new(AuthorizedLeaves::default()),
+        login: Arc::new(Mutex::new(LoginGate::new())),
         confirm_tx,
         work_tx,
         blind_signing,
         device_info,
     });
 
+    let reassembly = Arc::new(Mutex::new(RequestReassembly::default()));
     let server = device.get_server();
 
     {
@@ -621,8 +734,13 @@ pub fn run(
     });
     {
         let status_tx = status_tx.clone();
+        let signer = signer.clone();
+        let reassembly = reassembly.clone();
         server.on_connect(move |_server, desc| {
             info!("ble: connected {desc:?}");
+            signer.login.lock().unwrap().connected(desc.conn_handle());
+            // A request cut off by a disconnect must not swallow the next connection's first one.
+            *reassembly.lock().unwrap() = RequestReassembly::default();
             if status_tx.send(BleStatus::Connected).is_err() {
                 log::warn!("ble: no receiver for status display (UI thread gone?)");
             }
@@ -635,6 +753,7 @@ pub fn run(
         let signer = signer.clone();
         server.on_disconnect(move |desc, reason| {
             info!("ble: disconnected {desc:?}: {reason:?}");
+            signer.login.lock().unwrap().disconnected(desc.conn_handle());
             signer.pending_commitments.lock().unwrap().clear();
             if let Err(e) = advertising.lock().start() {
                 log::error!("ble: failed to restart advertising after disconnect: {e:?}");
@@ -663,7 +782,6 @@ pub fn run(
         });
     }
 
-    let reassembly = Arc::new(Mutex::new(RequestReassembly::default()));
     {
         let signer = signer.clone();
         let response_characteristic = response_characteristic.clone();
