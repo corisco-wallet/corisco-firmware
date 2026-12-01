@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.4...v0.1.5) - 2026-12-01
+
+### Added
+
+- *(firmware)* confirm each login on the device ([#30](https://github.com/corisco-wallet/corisco-firmware/pull/30))
+
+### Other
+
+- warn that flashing the full image erases the wallet ([#29](https://github.com/corisco-wallet/corisco-firmware/pull/29))
+
 ## [0.1.4](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.3...v0.1.4) - 2026-11-29
 
 ### Added
