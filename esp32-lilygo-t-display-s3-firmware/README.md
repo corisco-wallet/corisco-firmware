@@ -10,7 +10,7 @@ the on-device screen where you confirm payments (when blind signing is off). Sha
 
 Download the image from the [latest release](https://github.com/corisco-wallet/corisco-firmware/releases/latest) and install [`espflash`](https://github.com/esp-rs/espflash) (`cargo install espflash`).
 
-New device:
+New device only (this erases any wallet already on it; to keep it, see [Updating](#updating)):
 
 ```bash
 espflash write-bin 0x0 esp32-lilygo-t-display-s3-firmware-vX.Y.Z.bin

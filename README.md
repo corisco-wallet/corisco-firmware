@@ -14,22 +14,25 @@ signing protocol.
 
 ## Try it
 
+> [!WARNING]
+> These steps are for a new device. On a device that already has a wallet they
+> erase its seed, PIN and pairing; follow [updating](esp32-lilygo-t-display-s3-firmware/README.md#updating) instead.
+
 You need a [LilyGo T-Display-S3](https://github.com/Xinyuan-LilyGO/T-Display-S3),
 a USB data cable and [Rust](https://rustup.rs) (only to install the flashing tool).
 
-1. Download `esp32-lilygo-t-display-s3-firmware-*.bin` (the one without `-app`) from the [latest release](https://github.com/corisco-wallet/corisco-firmware/releases/latest).
-2. Plug in the device and flash it:
+1. Download `esp32-lilygo-t-display-s3-firmware-vX.Y.Z.bin` (the one without `-app`) from the [latest release](https://github.com/corisco-wallet/corisco-firmware/releases/latest).
+2. Plug in the device and flash it, replacing `vX.Y.Z` with the version you downloaded:
 
    ```bash
    cargo install espflash
-   espflash write-bin 0x0 esp32-lilygo-t-display-s3-firmware-*.bin
+   espflash write-bin 0x0 esp32-lilygo-t-display-s3-firmware-vX.Y.Z.bin
    espflash reset
    ```
 
 3. On the device, create a wallet and set a PIN. **Write down your recovery words.**
 4. Install the [Corisco app](https://github.com/corisco-wallet/corisco-android-app/releases/latest) and pair with `Corisco-<id>`.
 
-To update a device that already has a wallet, see [updating](esp32-lilygo-t-display-s3-firmware/README.md#updating).
 To try a payment without real funds, see [`docs/testing.md`](docs/testing.md).
 
 ## How it works
