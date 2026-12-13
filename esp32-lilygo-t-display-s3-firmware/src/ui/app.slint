@@ -28,61 +28,32 @@ global Theme {
     out property <color> pressed: #2a2a33;
 
     out property <length> button-height: 48px;
-    out property <length> header-height: 36px;
+    out property <length> header-height: 32px;
+    out property <length> tile-padding: 10px;
 }
 
-// Square, edge-to-edge buttons: no radius, no outer margin, so a row of them
-// can sit flush against the screen border.
-component PrimaryButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-    height: Theme.button-height;
-    background: ta.pressed ? Theme.accent-pressed : Theme.accent;
-    ta := TouchArea { clicked => { root.clicked(); } }
-    Text {
-        text: root.text;
-        color: Theme.accent-text;
-        font-size: 16px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: word-wrap;
-    }
-}
-
-component OutlineButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-    height: Theme.button-height;
-    background: ta.pressed ? Theme.pressed : Theme.surface;
+/// Square panel for non-interactive content; tiles sit flush with each other and the screen edge.
+component Tile inherits Rectangle {
+    in property <LayoutAlignment> alignment: start;
+    in property <length> inset: Theme.tile-padding;
+    in property <length> spacing: 6px;
+    background: Theme.surface;
     border-width: 1px;
     border-color: Theme.border;
-    ta := TouchArea { clicked => { root.clicked(); } }
-    Text {
-        text: root.text;
-        color: Theme.text-primary;
-        font-size: 16px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: word-wrap;
+    VerticalLayout {
+        alignment: root.alignment;
+        padding: root.inset;
+        spacing: root.spacing;
+        @children
     }
 }
 
-component DangerButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-    height: Theme.button-height;
-    background: ta.pressed ? Theme.error-pressed : Theme.error;
-    ta := TouchArea { clicked => { root.clicked(); } }
-    Text {
-        text: root.text;
-        color: Theme.error-text;
-        font-size: 16px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: word-wrap;
-    }
+/// Small caps caption at the top of a tile.
+component TileLabel inherits Text {
+    color: Theme.text-secondary;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
 }
 
 // Colorized monochrome SVGs from ./icons/; the source stroke color is ignored.
@@ -95,15 +66,6 @@ component Icon {
         colorize: root.color;
         width: root.size;
         height: root.size;
-    }
-}
-
-// Two-tone brand mark, so no `colorize`; width follows the SVG's aspect ratio.
-component Logo {
-    Image {
-        source: @image-url("./icons/logo.svg");
-        height: root.height;
-        width: self.height * 0.556;
     }
 }
 
@@ -170,20 +132,73 @@ component BatteryIndicator inherits HorizontalLayout {
     }
 }
 
+// Default height suits a row of buttons under a Tile; set `vertical-stretch: 1`
+// where a button should fill its column instead.
+component TileButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <brush> fill: Theme.surface;
+    in property <brush> fill-pressed: Theme.pressed;
+    in property <brush> foreground: Theme.text-primary;
+    in property <brush> icon-color: root.foreground;
+    in property <int> font-weight: 400;
+    callback clicked();
+    preferred-height: Theme.button-height;
+    min-height: 32px;
+    vertical-stretch: 0;
+    background: ta.pressed ? root.fill-pressed : root.fill;
+    ta := TouchArea { clicked => { root.clicked(); } }
+    VerticalLayout {
+        alignment: center;
+        padding: 4px;
+        spacing: 8px;
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            color: root.icon-color;
+            size: 32px;
+        }
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: 16px;
+            font-weight: root.font-weight;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component PrimaryButton inherits TileButton {
+    fill: Theme.accent;
+    fill-pressed: Theme.accent-pressed;
+    foreground: Theme.accent-text;
+    font-weight: 700;
+}
+
+component OutlineButton inherits TileButton {
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+component DangerButton inherits TileButton {
+    fill: Theme.error;
+    fill-pressed: Theme.error-pressed;
+    foreground: Theme.error-text;
+    font-weight: 700;
+}
+
 component Header inherits Rectangle {
     in property <string> title;
     in property <bool> show-back: false;
     callback back-clicked();
     height: Theme.header-height;
     background: Theme.surface;
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.border;
-    }
+    border-width: 1px;
+    border-color: Theme.border;
     if root.show-back: Rectangle {
         x: 0px;
-        width: Theme.header-height + 8px;
+        width: Theme.header-height + 12px;
         background: back-ta.pressed ? Theme.pressed : transparent;
         border-width: 1px;
         border-color: Theme.border;
@@ -198,7 +213,7 @@ component Header inherits Rectangle {
     Text {
         text: root.title;
         color: Theme.text-primary;
-        font-size: 18px;
+        font-size: 16px;
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -207,6 +222,7 @@ component Header inherits Rectangle {
 
 component Key inherits Rectangle {
     in property <string> label;
+    in property <length> font-size: 22px;
     callback clicked();
     background: ta.pressed ? Theme.pressed : Theme.surface;
     border-width: 1px;
@@ -215,7 +231,7 @@ component Key inherits Rectangle {
     Text {
         text: root.label;
         color: Theme.text-primary;
-        font-size: 22px;
+        font-size: root.font-size;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -252,6 +268,7 @@ export component AppWindow inherits Window {
 
     in property <string> identity-pubkey-short: "";
     in property <string> device-name: "";
+    in property <string> firmware-version: "";
     // A peripheral can't advertise while connected, so two states suffice.
     in property <bool> ble-connected: false;
     in property <bool> battery-visible: false;
@@ -298,49 +315,37 @@ export component AppWindow inherits Window {
     callback blind-signing-toggle-pressed();
     callback confirmation-beta-ok-pressed();
 
-    if root.screen == 0: HorizontalLayout {
-        VerticalLayout {
-            alignment: center;
-            spacing: 8px;
-            Logo { height: 96px; }
-            Text {
-                text: "Corisco";
-                color: Theme.text-primary;
-                font-size: 24px;
-                font-weight: 700;
-                horizontal-alignment: center;
-            }
+    if root.screen == 0: VerticalLayout {
+        PrimaryButton {
+            vertical-stretch: 1;
+            text: "Create new wallet";
+            clicked => { root.create-pressed(); }
         }
-        VerticalLayout {
-            width: 170px;
-            PrimaryButton {
-                height: 85px;
-                text: "Create new wallet";
-                clicked => { root.create-pressed(); }
-            }
-            OutlineButton {
-                height: 85px;
-                text: "Recover wallet";
-                clicked => { root.recover-pressed(); }
-            }
+        OutlineButton {
+            vertical-stretch: 1;
+            text: "Recover wallet";
+            clicked => { root.recover-pressed(); }
         }
     }
 
     // Pre-numbered in Rust (`ui/mod.rs`'s `words_model`), so plain indexing suffices here.
     if root.screen == 1: VerticalLayout {
-        Header {
-            title: "Recovery phrase " + (root.mnemonic-page + 1) + "/" + root.mnemonic-page-count;
-        }
-        GridLayout {
-            padding-left: 8px;
-            padding-right: 8px;
-            for r in 4: Row {
-                for c in 3: Text {
-                    text: root.mnemonic-words[root.mnemonic-page * 12 + r * 3 + c];
-                    color: Theme.text-primary;
-                    font-size: 16px;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
+        Tile {
+            inset: 6px;
+            spacing: 2px;
+            TileLabel {
+                text: "RECOVERY PHRASE " + (root.mnemonic-page + 1) + "/" + root.mnemonic-page-count;
+            }
+            GridLayout {
+                spacing-horizontal: 4px;
+                for r in 4: Row {
+                    for c in 3: Text {
+                        text: root.mnemonic-words[root.mnemonic-page * 12 + r * 3 + c];
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        horizontal-alignment: left;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
@@ -362,10 +367,10 @@ export component AppWindow inherits Window {
 
     // Title/dots/error sit beside the keypad: stacked above it they overflow 170px.
     if root.screen == 2: HorizontalLayout {
-        VerticalLayout {
-            alignment: center;
+        Tile {
             width: 110px;
-            padding: 8px;
+            alignment: center;
+            inset: 6px;
             spacing: 8px;
             Icon { source: @image-url("./icons/lock.svg"); color: Theme.accent; size: 26px; }
             Text {
@@ -404,79 +409,103 @@ export component AppWindow inherits Window {
                 for n in 3: Key { label: n + 7; clicked => { root.pin-digit-pressed(n + 7); } }
             }
             Row {
-                Rectangle { }
+                Rectangle {
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                }
                 Key { label: "0"; clicked => { root.pin-digit-pressed(0); } }
                 Key { label: "<"; clicked => { root.pin-backspace-pressed(); } }
             }
         }
     }
 
-    if root.screen == 3: VerticalLayout {
-        HorizontalLayout {
-            VerticalLayout {
-                alignment: center;
-                width: 110px;
-                Logo { height: 84px; }
+    if root.screen == 3: HorizontalLayout {
+        Tile {
+            alignment: stretch;
+            spacing: 6px;
+            HorizontalLayout {
+                TileLabel {
+                    text: "STATUS";
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.battery-visible: BatteryIndicator {
+                    horizontal-stretch: 0;
+                    percent: root.battery-percent;
+                    charging: root.battery-charging;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                Icon { source: @image-url("./icons/check.svg"); color: Theme.success; size: 20px; }
+                Text {
+                    text: "Ready";
+                    color: Theme.success;
+                    font-size: 24px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                Icon {
+                    source: @image-url("./icons/bluetooth.svg");
+                    color: root.ble-connected ? Theme.success : Theme.accent;
+                    size: 16px;
+                }
+                Text {
+                    text: root.ble-connected ? "Connected" : "Advertising";
+                    color: root.ble-connected ? Theme.success : Theme.accent;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
             }
             VerticalLayout {
-                alignment: center;
-                padding: 8px;
-                spacing: 8px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Icon { source: @image-url("./icons/check.svg"); color: Theme.success; size: 22px; }
-                    Text {
-                        text: "Ready";
-                        color: Theme.success;
-                        font-size: 24px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.battery-visible: BatteryIndicator {
-                        percent: root.battery-percent;
-                        charging: root.battery-charging;
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Icon {
-                        source: @image-url("./icons/bluetooth.svg");
-                        color: root.ble-connected ? Theme.success : Theme.accent;
-                        size: 16px;
-                    }
-                    Text {
-                        text: root.ble-connected ? "Connected" : "Advertising";
-                        color: Theme.text-secondary;
-                        font-size: 15px;
-                        vertical-alignment: center;
-                    }
-                }
+                vertical-stretch: 1;
+                alignment: end;
+                spacing: 1px;
                 Text {
                     text: root.device-name;
                     color: Theme.text-primary;
-                    font-size: 15px;
+                    font-size: 14px;
                     font-weight: 700;
                 }
                 Text {
                     text: root.identity-pubkey-short;
                     color: Theme.text-muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.firmware-version;
+                    color: Theme.text-muted;
+                    font-size: 11px;
                 }
             }
         }
         OutlineButton {
-            text: "Settings";
+            width: 100px;
+            icon: @image-url("./icons/sliders.svg");
+            icon-color: Theme.accent;
+            text: "Options";
+            font-weight: 700;
             clicked => { root.settings-pressed(); }
         }
     }
 
     if root.screen == 4: VerticalLayout {
-        VerticalLayout {
+        Tile {
             alignment: center;
-            padding: 8px;
-            spacing: 6px;
+            inset: 8px;
+            spacing: 4px;
             Text {
                 text: root.sign-amount-sats == "" ? "Confirm signature" : "Send " + root.sign-amount-sats + " sats";
                 color: Theme.accent;
@@ -528,95 +557,103 @@ export component AppWindow inherits Window {
     }
 
     if root.screen == 5: VerticalLayout {
-        alignment: center;
-        padding: 12px;
-        spacing: 10px;
-        Text {
-            text: "Wiped";
-            color: Theme.error;
-            font-size: 24px;
-            font-weight: 700;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: root.wiped-reason;
-            color: Theme.text-secondary;
-            font-size: 14px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        Text {
-            text: "Restart to create a new wallet.";
-            color: Theme.text-muted;
-            font-size: 13px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
+        Tile {
+            alignment: center;
+            spacing: 10px;
+            Text {
+                text: "Wiped";
+                color: Theme.error;
+                font-size: 24px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.wiped-reason;
+                color: Theme.text-secondary;
+                font-size: 14px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Restart to create a new wallet.";
+                color: Theme.text-muted;
+                font-size: 13px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
         }
     }
 
     if root.screen == 6: VerticalLayout {
-        alignment: center;
-        padding: 12px;
-        spacing: 16px;
-        HorizontalLayout {
+        Tile {
             alignment: center;
-            Spinner { }
-        }
-        Text {
-            text: root.working-label;
-            color: Theme.text-primary;
-            font-size: 20px;
-            horizontal-alignment: center;
+            spacing: 16px;
+            HorizontalLayout {
+                alignment: center;
+                Spinner { }
+            }
+            Text {
+                text: root.working-label;
+                color: Theme.text-primary;
+                font-size: 20px;
+                horizontal-alignment: center;
+            }
         }
     }
 
     if root.screen == 7: VerticalLayout {
-        alignment: center;
-        padding: 12px;
-        spacing: 10px;
-        Text {
-            text: "Pairing request";
-            color: Theme.text-primary;
-            font-size: 18px;
-            font-weight: 700;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: "Enter this code on your phone for " + root.device-name + ":";
-            color: Theme.text-secondary;
-            font-size: 14px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        Text {
-            text: root.pairing-passkey;
-            color: Theme.accent;
-            font-size: 40px;
-            font-weight: 700;
-            horizontal-alignment: center;
+        Tile {
+            alignment: center;
+            spacing: 8px;
+            TileLabel {
+                text: "PAIRING REQUEST";
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Enter this code on your phone for " + root.device-name + ":";
+                color: Theme.text-secondary;
+                font-size: 14px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.pairing-passkey;
+                color: Theme.accent;
+                font-size: 40px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
         }
     }
 
-    // Full-width rows rather than `PrimaryButton`s here: the error line appears
-    // above them after a failed recovery attempt, so they must not claim extra height.
+    // The tile, not the buttons, absorbs the error line that appears after a failed recovery attempt.
     if root.screen == 8: VerticalLayout {
-        Header { title: "Recovery phrase length"; }
-        if root.word-entry-error != "": Text {
-            text: root.word-entry-error;
-            color: Theme.error;
-            font-size: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
+        Tile {
+            alignment: center;
+            spacing: 6px;
+            TileLabel { text: "RECOVER WALLET"; }
+            Text {
+                text: "How many words is your recovery phrase?";
+                color: Theme.text-primary;
+                font-size: 16px;
+                wrap: word-wrap;
+            }
+            if root.word-entry-error != "": Text {
+                text: root.word-entry-error;
+                color: Theme.error;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
         }
-        Rectangle { }
-        PrimaryButton {
-            text: "12 words";
-            clicked => { root.word-count-pressed(12); }
-        }
-        OutlineButton {
-            text: "24 words";
-            clicked => { root.word-count-pressed(24); }
+        HorizontalLayout {
+            PrimaryButton {
+                text: "12 words";
+                clicked => { root.word-count-pressed(12); }
+            }
+            OutlineButton {
+                text: "24 words";
+                clicked => { root.word-count-pressed(24); }
+            }
         }
     }
 
@@ -626,29 +663,31 @@ export component AppWindow inherits Window {
 
     if root.screen == 9: VerticalLayout {
         HorizontalLayout {
-            height: 32px;
-            Text {
-                text: root.word-entry-progress;
-                color: Theme.text-secondary;
-                font-size: 13px;
-                vertical-alignment: center;
-                horizontal-alignment: center;
-                width: 60px;
+            height: 28px;
+            Tile {
+                inset: 0px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: root.word-entry-progress;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.word-entry-prefix == "" ? "_" : root.word-entry-prefix;
+                        color: Theme.accent;
+                        font-size: 20px;
+                        vertical-alignment: center;
+                    }
+                }
             }
-            Text {
-                text: root.word-entry-prefix == "" ? "_" : root.word-entry-prefix;
-                color: Theme.accent;
-                font-size: 20px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            Rectangle {
+            Key {
                 width: 64px;
-                background: del-ta.pressed ? Theme.pressed : Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-                del-ta := TouchArea { clicked => { root.word-entry-backspace-pressed(); } }
-                Text { text: "Del"; color: Theme.text-primary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                font-size: 14px;
+                label: "Del";
+                clicked => { root.word-entry-backspace-pressed(); }
             }
         }
         if root.word-entry-error != "": Text {
@@ -659,7 +698,7 @@ export component AppWindow inherits Window {
             wrap: word-wrap;
         }
         HorizontalLayout {
-            height: 28px;
+            height: 26px;
             for i in root.word-suggestions.length: Rectangle {
                 background: sug-ta.pressed ? Theme.accent-pressed : Theme.accent;
                 sug-ta := TouchArea { clicked => { root.suggestion-pressed(i); } }
@@ -696,9 +735,8 @@ export component AppWindow inherits Window {
     }
 
     if root.screen == 10: VerticalLayout {
-        VerticalLayout {
+        Tile {
             alignment: center;
-            padding: 12px;
             spacing: 8px;
             HorizontalLayout {
                 alignment: center;
@@ -734,24 +772,15 @@ export component AppWindow inherits Window {
 
     if root.screen == 11: VerticalLayout {
         Header {
-            title: "Settings";
+            title: "Options";
             show-back: true;
             back-clicked => { root.settings-back-pressed(); }
         }
-        Rectangle {
-            height: Theme.button-height;
-            background: toggle-ta.pressed ? Theme.pressed : Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            toggle-ta := TouchArea { clicked => { root.blind-signing-toggle-pressed(); } }
-            Text {
-                text: "Blind signing: " + (root.blind-signing ? "ON" : "OFF");
-                color: root.blind-signing ? Theme.success : Theme.warning;
-                font-size: 16px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        OutlineButton {
+            text: "Blind signing: " + (root.blind-signing ? "ON" : "OFF");
+            foreground: root.blind-signing ? Theme.success : Theme.warning;
+            font-weight: 700;
+            clicked => { root.blind-signing-toggle-pressed(); }
         }
         if !root.blind-signing: Text {
             text: "Beta: you confirm every transaction on this device.";
@@ -769,9 +798,8 @@ export component AppWindow inherits Window {
     }
 
     if root.screen == 12: VerticalLayout {
-        VerticalLayout {
+        Tile {
             alignment: center;
-            padding: 12px;
             spacing: 8px;
             HorizontalLayout {
                 alignment: center;
@@ -801,9 +829,8 @@ export component AppWindow inherits Window {
 
     // Fixed wording only: the device can't verify anything the app says about itself.
     if root.screen == 14: VerticalLayout {
-        VerticalLayout {
+        Tile {
             alignment: center;
-            padding: 12px;
             spacing: 8px;
             Text {
                 text: "Allow login?";
@@ -833,14 +860,15 @@ export component AppWindow inherits Window {
     }
 
     if root.screen == 13: VerticalLayout {
-        alignment: center;
-        padding: 12px;
-        Text {
-            text: "Release button to power off";
-            color: Theme.text-primary;
-            font-size: 20px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
+        Tile {
+            alignment: center;
+            Text {
+                text: "Release button to power off";
+                color: Theme.text-primary;
+                font-size: 20px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
         }
     }
 }

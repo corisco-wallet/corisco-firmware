@@ -100,7 +100,7 @@ The device, not the app, has the final say on whether `Sign` prompts:
 - The app marks real spends with `requires_confirmation: true`. It can't
   use `false` to skip a prompt on its own: the device also checks that it
   saw the leaf being claimed, and prompts otherwise.
-- On-device blind signing mode (Settings) overrides both: when on, every
+- On-device blind signing mode (Options) overrides both: when on, every
   `Sign` is signed without a prompt. It defaults to **on** while
   confirmation prompts are in beta, and is stored in NVS. Turn it off to
   confirm every transaction on the device.

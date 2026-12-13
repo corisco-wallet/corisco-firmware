@@ -378,6 +378,7 @@ pub fn run_onboarding_or_unlock(
 ) -> anyhow::Result<(AppWindow, [u8; 64])> {
     let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("AppWindow::new failed: {e:?}"))?;
     ui.set_device_name(ble::device_name().into());
+    ui.set_firmware_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
     ui.show().map_err(|e| anyhow::anyhow!("AppWindow::show failed: {e:?}"))?;
 
     let flow = Rc::new(RefCell::new(FlowInner {
