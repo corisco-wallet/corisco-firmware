@@ -28,7 +28,7 @@ const BOOT_WORKER_STACK: usize = 48 * 1024;
 const MODEL_ID: u16 = 1;
 const MODEL_NAME: &str = "Corisco T-Display-S3";
 
-/// A tap meant for the previous screen must not answer a prompt that just replaced it.
+/// A tap meant for the previous screen must not answer a prompt or warning that just replaced it.
 const PROMPT_TAP_GUARD: Duration = Duration::from_millis(500);
 
 const HOME_SCREEN: i32 = 3;

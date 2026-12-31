@@ -15,16 +15,18 @@ use firmware_core::storage::Storage;
 use firmware_core::{platform, rng};
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::ComponentHandle;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use zeroize::Zeroizing;
 
 const PIN_SCREEN: i32 = 2;
 const WIPED_SCREEN: i32 = 5;
 const WORKING_SCREEN: i32 = 6;
 const WORD_COUNT_SCREEN: i32 = 8;
+const BLIND_SIGNING_WARNING_SCREEN: i32 = 12;
 const SIGNING_SCREEN: i32 = 15;
 const WALLET_SCREEN: i32 = 16;
 const DEVICE_SCREEN: i32 = 18;
@@ -71,6 +73,8 @@ pub struct Options {
     storage: Rc<Storage>,
     identity_pubkey: [u8; 33],
     blind_signing: Arc<AtomicBool>,
+    /// The full-width "Turn on" that opens the warning sits over its Confirm button.
+    warning_visible_since: Cell<Option<Instant>>,
 }
 
 impl Options {
@@ -87,6 +91,7 @@ impl Options {
             storage,
             identity_pubkey,
             blind_signing,
+            warning_visible_since: Cell::new(None),
         });
         options.register_callbacks(ui);
         options
@@ -107,6 +112,7 @@ impl Options {
         display: &Display,
         power_button: &mut PowerButton,
     ) {
+        self.note_rendered(ui);
         let stage = {
             let mut state = self.state.borrow_mut();
             if !state.stage.is_pending() {
@@ -122,6 +128,16 @@ impl Options {
             other => other,
         };
         self.state.borrow_mut().stage = next;
+    }
+
+    fn note_rendered(&self, ui: &AppWindow) {
+        let since = self.warning_visible_since.get();
+        let visible = ui.get_screen() == BLIND_SIGNING_WARNING_SCREEN;
+        self.warning_visible_since.set(visible.then(|| since.unwrap_or_else(Instant::now)));
+    }
+
+    fn warning_accepts_taps(&self) -> bool {
+        self.warning_visible_since.get().is_some_and(|t| t.elapsed() >= crate::PROMPT_TAP_GUARD)
     }
 
     /// Reboots rather than resetting in-process: the BLE thread already holds the keys in RAM.
@@ -265,6 +281,9 @@ impl Options {
             let (this, ui_weak) = (self.clone(), ui.as_weak());
             ui.on_blind_signing_confirm_pressed(move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
+                if !this.warning_accepts_taps() {
+                    return;
+                }
                 // The value the warning screen described, not whatever the atomic holds now.
                 let enabled = !ui.get_blind_signing();
                 this.blind_signing.store(enabled, Ordering::Relaxed);
