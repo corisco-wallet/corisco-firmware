@@ -28,8 +28,8 @@ const BOOT_WORKER_STACK: usize = 48 * 1024;
 const MODEL_ID: u16 = 1;
 const MODEL_NAME: &str = "Corisco T-Display-S3";
 
-/// A tap meant for the previous screen must not answer a login that just replaced it.
-const LOGIN_TAP_GUARD: Duration = Duration::from_millis(500);
+/// A tap meant for the previous screen must not answer a prompt that just replaced it.
+const PROMPT_TAP_GUARD: Duration = Duration::from_millis(500);
 
 const HOME_SCREEN: i32 = 3;
 const PAIRING_SCREEN: i32 = 7;
@@ -270,10 +270,7 @@ impl Prompt {
     }
 
     fn accepts_taps(&self) -> bool {
-        match self.confirmation {
-            ble::Confirmation::Sign(_) => true,
-            ble::Confirmation::Login(_) => self.visible_since.is_some_and(|t| t.elapsed() >= LOGIN_TAP_GUARD),
-        }
+        self.visible_since.is_some_and(|t| t.elapsed() >= PROMPT_TAP_GUARD)
     }
 
     fn timed_out(&self) -> bool {
