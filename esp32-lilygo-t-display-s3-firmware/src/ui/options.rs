@@ -31,6 +31,8 @@ const DEVICE_SCREEN: i32 = 18;
 const NOTICE_SCREEN: i32 = 20;
 
 const WIPED_NOTICE_MS: u32 = 5000;
+/// ~1.6x the measured peak (~12.8KB): BIP32 derivation plus the identity key's scalar multiplication.
+const VERIFY_WORKER_STACK: usize = 20 * 1024;
 
 type Seed = Zeroizing<[u8; 64]>;
 
@@ -154,7 +156,7 @@ impl Options {
             }
         };
         // Compares identity keys rather than seeds, so the seed doesn't have to stay in RAM after unlock.
-        let derived = run_with_spinner(ui, window, display, power_button, CRYPTO_WORKER_STACK, move || {
+        let derived = run_with_spinner(ui, window, display, power_button, VERIFY_WORKER_STACK, move || {
             let seed = Zeroizing::new(corisco_crypto_core::mnemonic_to_seed(&mnemonic, ""));
             SparkKeyRoots::from_seed(seed.as_slice(), 0).ok().map(|roots| roots.identity.public_key_compressed())
         });

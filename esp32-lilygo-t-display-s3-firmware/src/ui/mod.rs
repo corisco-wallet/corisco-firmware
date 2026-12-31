@@ -28,8 +28,9 @@ use word_entry::WordEntry;
 
 const PIN_LENGTH: usize = 6;
 const WIPED_REASON: &str = "Too many wrong PIN attempts. The wallet was erased.";
-/// Generous for PBKDF2 + AES-GCM; allocated only while the worker runs, before BLE needs the RAM.
-const CRYPTO_WORKER_STACK: usize = 32 * 1024;
+/// ~2.3x the measured peak (~3.5KB, AES-GCM decrypt) of PIN and recovery phrase work: small enough
+/// to fit what a live BLE connection leaves, so the spinner and power button keep working.
+const CRYPTO_WORKER_STACK: usize = 8 * 1024;
 
 /// Which path led to the shared `Stage::WordCount`.
 #[derive(Clone, Copy)]
