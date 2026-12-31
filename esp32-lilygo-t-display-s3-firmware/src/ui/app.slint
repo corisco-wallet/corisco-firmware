@@ -141,6 +141,7 @@ component TileButton inherits Rectangle {
     in property <brush> fill-pressed: Theme.pressed;
     in property <brush> foreground: Theme.text-primary;
     in property <brush> icon-color: root.foreground;
+    in property <length> icon-size: 32px;
     in property <int> font-weight: 400;
     callback clicked();
     preferred-height: Theme.button-height;
@@ -155,7 +156,7 @@ component TileButton inherits Rectangle {
         if root.icon.width > 0: Icon {
             source: root.icon;
             color: root.icon-color;
-            size: 32px;
+            size: root.icon-size;
         }
         Text {
             text: root.text;
@@ -223,11 +224,12 @@ component Header inherits Rectangle {
 component Key inherits Rectangle {
     in property <string> label;
     in property <length> font-size: 22px;
+    in property <bool> enabled: true;
     callback clicked();
-    background: ta.pressed ? Theme.pressed : Theme.surface;
+    background: ta.pressed && root.enabled ? Theme.pressed : Theme.surface;
     border-width: 1px;
     border-color: Theme.border;
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea { clicked => { if (root.enabled) { root.clicked(); } } }
     Text {
         text: root.label;
         color: Theme.text-primary;
@@ -246,7 +248,8 @@ export component AppWindow inherits Window {
 
     // 0=Welcome 1=Mnemonic 2=Pin 3=Home 4=SignConfirm 5=Wiped 6=Working
     // 7=Pairing 8=WordCount 9=WordEntry 10=FactoryResetConfirm 11=Options
-    // 12=ConfirmationBetaNotice 13=PowerOff 14=LoginConfirm
+    // 12=SigningModeWarning 13=PowerOff 14=LoginConfirm 15=SigningMode 16=Wallet
+    // 17=PublicKey 18=Device 19=About 20=Notice
     in-out property <int> screen: 0;
 
     // SecurityIOCap::DisplayOnly: the passkey must be shown here (ble.rs's on_passkey_request).
@@ -265,8 +268,13 @@ export component AppWindow inherits Window {
     in property <int> pin-entered-count: 0;
     in property <int> pin-max-length: 6;
     in property <string> pin-error: "";
+    // Only outside onboarding: there the PIN pad is the only way forward.
+    in property <bool> pin-cancelable: false;
 
     in property <string> identity-pubkey-short: "";
+    // Grouped in fours for comparing against the app.
+    in property <string> identity-pubkey: "";
+    in property <string> model-name: "";
     in property <string> device-name: "";
     in property <string> firmware-version: "";
     // A peripheral can't advertise while connected, so two states suffice.
@@ -293,6 +301,15 @@ export component AppWindow inherits Window {
     // 26 entries, a-z; false when no candidate word continues the prefix with that letter.
     in property <[bool]> letter-enabled: [];
     in property <string> word-entry-error: "";
+    // Nothing typed yet, so "Del" goes back to the word count screen instead.
+    in property <bool> word-entry-at-start: true;
+    in property <string> word-count-title: "Recover wallet";
+    in property <string> word-count-question: "How many words is your recovery phrase?";
+
+    in property <bool> notice-success: true;
+    in property <string> notice-title: "";
+    in property <string> notice-message: "";
+    in property <int> notice-return-screen: 3;
 
     callback create-pressed();
     callback recover-pressed();
@@ -307,13 +324,12 @@ export component AppWindow inherits Window {
     callback letter-pressed(int);
     callback suggestion-pressed(int);
     callback word-entry-backspace-pressed();
-    callback factory-reset-pressed();
+    callback word-count-back-pressed();
     callback factory-reset-confirm-pressed();
-    callback factory-reset-cancel-pressed();
-    callback settings-pressed();
-    callback settings-back-pressed();
-    callback blind-signing-toggle-pressed();
-    callback confirmation-beta-ok-pressed();
+    callback blind-signing-confirm-pressed();
+    callback verify-backup-pressed();
+    callback change-pin-pressed();
+    callback pin-cancel-pressed();
 
     if root.screen == 0: VerticalLayout {
         PrimaryButton {
@@ -409,10 +425,11 @@ export component AppWindow inherits Window {
                 for n in 3: Key { label: n + 7; clicked => { root.pin-digit-pressed(n + 7); } }
             }
             Row {
-                Rectangle {
-                    background: Theme.surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
+                Key {
+                    enabled: root.pin-cancelable;
+                    label: root.pin-cancelable ? "Cancel" : "";
+                    font-size: 14px;
+                    clicked => { root.pin-cancel-pressed(); }
                 }
                 Key { label: "0"; clicked => { root.pin-digit-pressed(0); } }
                 Key { label: "<"; clicked => { root.pin-backspace-pressed(); } }
@@ -497,7 +514,7 @@ export component AppWindow inherits Window {
             icon-color: Theme.accent;
             text: "Options";
             font-weight: 700;
-            clicked => { root.settings-pressed(); }
+            clicked => { root.screen = 11; }
         }
     }
 
@@ -628,12 +645,16 @@ export component AppWindow inherits Window {
 
     // The tile, not the buttons, absorbs the error line that appears after a failed recovery attempt.
     if root.screen == 8: VerticalLayout {
+        Header {
+            title: root.word-count-title;
+            show-back: true;
+            back-clicked => { root.word-count-back-pressed(); }
+        }
         Tile {
             alignment: center;
             spacing: 6px;
-            TileLabel { text: "RECOVER WALLET"; }
             Text {
-                text: "How many words is your recovery phrase?";
+                text: root.word-count-question;
                 color: Theme.text-primary;
                 font-size: 16px;
                 wrap: word-wrap;
@@ -686,7 +707,7 @@ export component AppWindow inherits Window {
             Key {
                 width: 64px;
                 font-size: 14px;
-                label: "Del";
+                label: root.word-entry-at-start ? "Back" : "Del";
                 clicked => { root.word-entry-backspace-pressed(); }
             }
         }
@@ -765,7 +786,7 @@ export component AppWindow inherits Window {
             }
             OutlineButton {
                 text: "Cancel";
-                clicked => { root.factory-reset-cancel-pressed(); }
+                clicked => { root.screen = 18; }
             }
         }
     }
@@ -774,29 +795,83 @@ export component AppWindow inherits Window {
         Header {
             title: "Options";
             show-back: true;
-            back-clicked => { root.settings-back-pressed(); }
+            back-clicked => { root.screen = 3; }
         }
-        OutlineButton {
-            text: "Blind signing: " + (root.blind-signing ? "ON" : "OFF");
-            foreground: root.blind-signing ? Theme.success : Theme.warning;
-            font-weight: 700;
-            clicked => { root.blind-signing-toggle-pressed(); }
-        }
-        if !root.blind-signing: Text {
-            text: "Beta: you confirm every transaction on this device.";
-            color: Theme.warning;
-            font-size: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
-        }
-        Rectangle { }
-        OutlineButton {
-            text: "Factory reset";
-            clicked => { root.factory-reset-pressed(); }
+        GridLayout {
+            vertical-stretch: 1;
+            Row {
+                OutlineButton {
+                    vertical-stretch: 1;
+                    icon: @image-url("./icons/edit.svg");
+                    icon-color: Theme.accent;
+                    icon-size: 22px;
+                    text: "Signing";
+                    font-weight: 700;
+                    clicked => { root.screen = 15; }
+                }
+                OutlineButton {
+                    vertical-stretch: 1;
+                    icon: @image-url("./icons/key.svg");
+                    icon-color: Theme.accent;
+                    icon-size: 22px;
+                    text: "Wallet";
+                    font-weight: 700;
+                    clicked => { root.screen = 16; }
+                }
+            }
+            Row {
+                OutlineButton {
+                    vertical-stretch: 1;
+                    icon: @image-url("./icons/cpu.svg");
+                    icon-color: Theme.accent;
+                    icon-size: 22px;
+                    text: "Device";
+                    font-weight: 700;
+                    clicked => { root.screen = 18; }
+                }
+                OutlineButton {
+                    vertical-stretch: 1;
+                    icon: @image-url("./icons/info.svg");
+                    icon-color: Theme.accent;
+                    icon-size: 22px;
+                    text: "About";
+                    font-weight: 700;
+                    clicked => { root.screen = 19; }
+                }
+            }
         }
     }
 
+    if root.screen == 15: VerticalLayout {
+        Header {
+            title: "Signing mode";
+            show-back: true;
+            back-clicked => { root.screen = 11; }
+        }
+        Tile {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: "Blind signing is " + (root.blind-signing ? "on" : "off");
+                color: root.blind-signing ? Theme.success : Theme.warning;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                text: root.blind-signing ? "Payments are signed without asking you." : "Beta: you confirm every payment on this device.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        OutlineButton {
+            text: root.blind-signing ? "Turn off" : "Turn on";
+            font-weight: 700;
+            clicked => { root.screen = 12; }
+        }
+    }
+
+    // Describes the switch away from the current `blind-signing`, which only changes on Confirm.
     if root.screen == 12: VerticalLayout {
         Tile {
             alignment: center;
@@ -804,17 +879,166 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 spacing: 8px;
-                Icon { source: @image-url("./icons/warning.svg"); color: Theme.warning; size: 22px; }
+                Icon {
+                    source: @image-url("./icons/warning.svg");
+                    color: root.blind-signing ? Theme.warning : Theme.error;
+                    size: 22px;
+                }
                 Text {
-                    text: "Beta feature";
-                    color: Theme.warning;
+                    text: root.blind-signing ? "Beta feature" : "Turn on blind signing?";
+                    color: root.blind-signing ? Theme.warning : Theme.error;
                     font-size: 20px;
                     font-weight: 700;
                     vertical-alignment: center;
                 }
             }
             Text {
-                text: "Confirming transactions on this device is still in beta, being tested and improved.";
+                text: root.blind-signing
+                    ? "Confirming transactions on this device is still in beta, being tested and improved."
+                    : "Payments will be signed without showing them here, so a paired phone can spend on its own.";
+                color: Theme.text-secondary;
+                font-size: 14px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            if root.blind-signing: PrimaryButton {
+                text: "Turn off";
+                clicked => { root.blind-signing-confirm-pressed(); }
+            }
+            if !root.blind-signing: DangerButton {
+                text: "Turn on";
+                clicked => { root.blind-signing-confirm-pressed(); }
+            }
+            OutlineButton {
+                text: "Cancel";
+                clicked => { root.screen = 15; }
+            }
+        }
+    }
+
+    if root.screen == 16: VerticalLayout {
+        Header {
+            title: "Wallet";
+            show-back: true;
+            back-clicked => { root.screen = 11; }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            OutlineButton {
+                vertical-stretch: 1;
+                icon: @image-url("./icons/key.svg");
+                icon-color: Theme.accent;
+                text: "Public key";
+                font-weight: 700;
+                clicked => { root.screen = 17; }
+            }
+            OutlineButton {
+                vertical-stretch: 1;
+                icon: @image-url("./icons/check.svg");
+                icon-color: Theme.accent;
+                text: "Verify backup";
+                font-weight: 700;
+                clicked => { root.verify-backup-pressed(); }
+            }
+        }
+    }
+
+    if root.screen == 17: VerticalLayout {
+        Header {
+            title: "Identity public key";
+            show-back: true;
+            back-clicked => { root.screen = 16; }
+        }
+        Tile {
+            alignment: center;
+            Text {
+                text: root.identity-pubkey;
+                color: Theme.text-primary;
+                font-size: 16px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if root.screen == 18: VerticalLayout {
+        Header {
+            title: "Device";
+            show-back: true;
+            back-clicked => { root.screen = 11; }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            OutlineButton {
+                vertical-stretch: 1;
+                icon: @image-url("./icons/lock.svg");
+                icon-color: Theme.accent;
+                text: "Change PIN";
+                font-weight: 700;
+                clicked => { root.change-pin-pressed(); }
+            }
+            OutlineButton {
+                vertical-stretch: 1;
+                icon: @image-url("./icons/warning.svg");
+                foreground: Theme.error;
+                text: "Factory reset";
+                font-weight: 700;
+                clicked => { root.screen = 10; }
+            }
+        }
+    }
+
+    if root.screen == 19: VerticalLayout {
+        Header {
+            title: "About";
+            show-back: true;
+            back-clicked => { root.screen = 11; }
+        }
+        Tile {
+            alignment: center;
+            GridLayout {
+                spacing-horizontal: 12px;
+                spacing-vertical: 12px;
+                Row {
+                    TileLabel { text: "FIRMWARE"; vertical-alignment: center; }
+                    Text { text: root.firmware-version; color: Theme.text-primary; font-size: 15px; }
+                }
+                Row {
+                    TileLabel { text: "MODEL"; vertical-alignment: center; }
+                    Text { text: root.model-name; color: Theme.text-primary; font-size: 15px; }
+                }
+                Row {
+                    TileLabel { text: "BLUETOOTH"; vertical-alignment: center; }
+                    Text { text: root.device-name; color: Theme.text-primary; font-size: 15px; }
+                }
+            }
+        }
+    }
+
+    if root.screen == 20: VerticalLayout {
+        Tile {
+            alignment: center;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Icon {
+                    source: root.notice-success ? @image-url("./icons/check.svg") : @image-url("./icons/warning.svg");
+                    color: root.notice-success ? Theme.success : Theme.error;
+                    size: 22px;
+                }
+                Text {
+                    text: root.notice-title;
+                    color: root.notice-success ? Theme.success : Theme.error;
+                    font-size: 20px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.notice-message;
                 color: Theme.text-secondary;
                 font-size: 14px;
                 horizontal-alignment: center;
@@ -823,7 +1047,7 @@ export component AppWindow inherits Window {
         }
         PrimaryButton {
             text: "OK";
-            clicked => { root.confirmation-beta-ok-pressed(); }
+            clicked => { root.screen = root.notice-return-screen; }
         }
     }
 

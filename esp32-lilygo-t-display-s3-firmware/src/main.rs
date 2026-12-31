@@ -16,7 +16,7 @@ slint::include_modules!();
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::log::EspLogger;
 use log::info;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -99,11 +99,6 @@ fn main() -> anyhow::Result<()> {
                     }
                     roots
                 });
-                let identity = hex::encode(roots.identity.public_key_compressed());
-                info!("ui: flow complete, identity pubkey: {identity}");
-                ui.set_identity_pubkey_short(
-                    format!("{}...{}", &identity[..8], &identity[identity.len() - 8..]).into(),
-                );
                 app_ui = Some(ui);
                 Some(roots)
             }
@@ -124,6 +119,8 @@ fn main() -> anyhow::Result<()> {
         log::error!("no onboarded seed available (display/touch unavailable, or the onboarding/unlock flow failed) -- halting rather than signing with a fake key");
         halt(&mut power_button);
     };
+    let identity_pubkey = roots.identity.public_key_compressed();
+    info!("identity pubkey: {}", hex::encode(identity_pubkey));
 
     info!(
         "heap before BLE spawn: free={} largest_free_block={}",
@@ -184,75 +181,9 @@ fn main() -> anyhow::Result<()> {
                 });
             }
 
-            // Factory reset reboots instead of resetting in-process: the BLE thread already holds
-            // the keys in RAM. Bonds are kept; a bonded phone still can't sign without on-device confirmation.
-            let factory_reset_pending = std::rc::Rc::new(std::cell::Cell::new(false));
-            {
-                let ui_weak = ui.as_weak();
-                ui.on_factory_reset_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    ui.set_screen(10);
-                });
-            }
-            {
-                let ui_weak = ui.as_weak();
-                ui.on_factory_reset_cancel_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    ui.set_screen(11);
-                });
-            }
-            {
-                let ui_weak = ui.as_weak();
-                let factory_reset_pending = factory_reset_pending.clone();
-                ui.on_factory_reset_confirm_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    factory_reset_pending.set(true);
-                    ui.set_working_label("Wiping".into());
-                    ui.set_screen(6);
-                });
-            }
-
-            {
-                let ui_weak = ui.as_weak();
-                let blind_signing = blind_signing.clone();
-                ui.on_settings_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    ui.set_blind_signing(blind_signing.load(Ordering::Relaxed));
-                    ui.set_screen(11);
-                });
-            }
-            {
-                let ui_weak = ui.as_weak();
-                ui.on_settings_back_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    ui.set_screen(3);
-                });
-            }
-            {
-                // Turning blind signing off shows the beta notice (screen 12).
-                let ui_weak = ui.as_weak();
-                let blind_signing = blind_signing.clone();
-                let storage = storage.clone();
-                ui.on_blind_signing_toggle_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    let enabled = !blind_signing.load(Ordering::Relaxed);
-                    blind_signing.store(enabled, Ordering::Relaxed);
-                    if let Err(e) = storage.set_blind_signing(enabled) {
-                        log::error!("main: storage.set_blind_signing failed: {e:?}");
-                    }
-                    ui.set_blind_signing(enabled);
-                    if !enabled {
-                        ui.set_screen(12);
-                    }
-                });
-            }
-            {
-                let ui_weak = ui.as_weak();
-                ui.on_confirmation_beta_ok_pressed(move || {
-                    let Some(ui) = ui_weak.upgrade() else { return };
-                    ui.set_screen(11);
-                });
-            }
+            show_identity(&ui, &identity_pubkey);
+            ui.set_model_name(MODEL_NAME.into());
+            let options = ui::Options::install(&ui, storage, identity_pubkey, blind_signing);
 
             ui.set_battery_visible(battery.is_some());
             update_battery(&ui, battery.as_mut());
@@ -270,13 +201,8 @@ fn main() -> anyhow::Result<()> {
                     prompt.note_rendered(&ui);
                 }
 
-                // After the render, so the "Wiping" frame is drawn before restart().
-                if factory_reset_pending.get() {
-                    if let Err(e) = storage.wipe() {
-                        log::error!("main: storage.wipe failed during factory reset: {e:?}");
-                    }
-                    esp_idf_hal::reset::restart();
-                }
+                // After the render, so the Working screen is drawn before slow crypto or a reboot.
+                options.poll(&ui, &window, display, &mut power_button);
 
                 if power_button.long_pressed() {
                     // Answer a pending confirmation so the app gets a clean decline, not a timeout.
@@ -289,6 +215,7 @@ fn main() -> anyhow::Result<()> {
                 close_expired_prompt(&ui, &pending);
 
                 if let Ok(ble::PasskeyDisplay { passkey }) = passkey_rx.try_recv() {
+                    options.abort();
                     ui.set_pairing_passkey(format!("{passkey:06}").into());
                     ui.set_screen(PAIRING_SCREEN);
                 }
@@ -304,6 +231,7 @@ fn main() -> anyhow::Result<()> {
 
                 if let Ok(confirmation) = confirm_rx.try_recv() {
                     if confirmation.is_live() {
+                        options.abort();
                         show_prompt(&ui, &pending, confirmation);
                     }
                 }
@@ -394,6 +322,13 @@ fn close_expired_prompt(ui: &AppWindow, pending: &PendingPrompt) {
     if prompt.confirmation.is_live() {
         prompt.confirmation.time_out();
     }
+}
+
+fn show_identity(ui: &AppWindow, pubkey: &[u8; 33]) {
+    let hex = hex::encode(pubkey);
+    ui.set_identity_pubkey_short(format!("{}...{}", &hex[..8], &hex[hex.len() - 8..]).into());
+    let groups: Vec<&str> = hex.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    ui.set_identity_pubkey(groups.join(" ").into());
 }
 
 fn update_battery(ui: &AppWindow, battery: Option<&mut battery::Battery>) {
