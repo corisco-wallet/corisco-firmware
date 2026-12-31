@@ -135,7 +135,7 @@ fn main() -> anyhow::Result<()> {
     let (work_tx, work_rx) = mpsc::channel::<ble::DeferredRequest>();
     let (status_tx, status_rx) = mpsc::channel::<ble::BleStatus>();
     let (pairing_done_tx, pairing_done_rx) = mpsc::channel::<()>();
-    // Shared with the BLE thread so the Settings toggle applies to the next `Sign`, no reboot.
+    // Shared with the BLE thread so the Options toggle applies to the next `Sign`, no reboot.
     // An unset value already reads as `true`; a read error falls back to prompting so it can't
     // silently override a user who turned blind signing off.
     let blind_signing =
