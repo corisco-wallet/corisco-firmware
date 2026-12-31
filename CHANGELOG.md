@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.5...v0.1.6) - 2026-12-31
+
+### Added
+
+- *(firmware)* options menu with wallet, device and about screens ([#34](https://github.com/corisco-wallet/corisco-firmware/pull/34))
+- *(firmware)* tile-based layout for all screens ([#33](https://github.com/corisco-wallet/corisco-firmware/pull/33))
+
 ## [0.1.5](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.4...v0.1.5) - 2026-12-01
 
 ### Added
