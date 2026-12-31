@@ -40,8 +40,7 @@ impl WordEntry {
 
     /// Appends the tapped suggestion; returns `true` once every word is in.
     pub fn pick_suggestion(&mut self, idx: i32) -> bool {
-        let candidates = candidates_for(&self.prefix);
-        if let Some(word) = top_suggestions(&candidates).get(idx.max(0) as usize) {
+        if let Some(word) = top_suggestions(&self.prefix).get(idx.max(0) as usize) {
             self.words.push((*word).to_string());
             self.prefix.clear();
         }
@@ -56,20 +55,21 @@ impl WordEntry {
         ui.set_word_entry_progress(format!("Word {} of {}", self.words.len() + 1, self.total).into());
         ui.set_word_entry_prefix(self.prefix.as_str().into());
         ui.set_word_entry_at_start(self.words.is_empty() && self.prefix.is_empty());
-        let candidates = candidates_for(&self.prefix);
-        ui.set_word_suggestions(suggestions_model(&top_suggestions(&candidates)));
-        ui.set_letter_enabled(letter_enabled_model(&candidates, self.prefix.len()));
+        ui.set_word_suggestions(suggestions_model(&top_suggestions(&self.prefix)));
+        ui.set_letter_enabled(letter_enabled_model(&self.prefix));
         ui.set_screen(WORD_ENTRY_SCREEN);
     }
 }
 
-fn candidates_for(prefix: &str) -> Vec<&'static str> {
-    mnemonic_gen::wordlist().iter().copied().filter(|w| w.starts_with(prefix)).collect()
+/// Lazy: collecting all 2048 words for an empty prefix is a 16KB allocation, more than a live BLE
+/// connection leaves in one block.
+fn candidates_for(prefix: &str) -> impl Iterator<Item = &'static str> + '_ {
+    mnemonic_gen::wordlist().iter().copied().filter(move |w| w.starts_with(prefix))
 }
 
 /// Shared by `sync` and `pick_suggestion` so a tapped index resolves to the word that was shown.
-fn top_suggestions(candidates: &[&'static str]) -> Vec<&'static str> {
-    candidates.iter().take(3).copied().collect()
+fn top_suggestions(prefix: &str) -> Vec<&'static str> {
+    candidates_for(prefix).take(3).collect()
 }
 
 fn suggestions_model(words: &[&str]) -> ModelRc<SharedString> {
@@ -77,10 +77,10 @@ fn suggestions_model(words: &[&str]) -> ModelRc<SharedString> {
 }
 
 /// Per letter a-z: whether some candidate continues the prefix with it.
-fn letter_enabled_model(candidates: &[&str], prefix_len: usize) -> ModelRc<bool> {
+fn letter_enabled_model(prefix: &str) -> ModelRc<bool> {
     let mut flags = [false; 26];
-    for word in candidates {
-        if let Some(&byte) = word.as_bytes().get(prefix_len) {
+    for word in candidates_for(prefix) {
+        if let Some(&byte) = word.as_bytes().get(prefix.len()) {
             if byte.is_ascii_lowercase() {
                 flags[(byte - b'a') as usize] = true;
             }

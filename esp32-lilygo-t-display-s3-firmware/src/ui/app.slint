@@ -221,15 +221,76 @@ component Header inherits Rectangle {
     }
 }
 
+// One TouchArea and one highlight for the whole grid: a TouchArea + Rectangle per key cost ~3KB
+// of internal heap each, and a live BLE connection leaves little of it for the whole screen.
+component KeyGrid inherits Rectangle {
+    in property <int> columns;
+    in property <int> rows;
+    in property <[string]> labels;
+    // Per key; a disabled key is greyed out and ignores taps. Missing entries count as enabled.
+    in property <[bool]> enabled;
+    in property <length> font-size: 22px;
+    callback key-pressed(int);
+    property <length> cell-width: self.width / root.columns;
+    property <length> cell-height: self.height / root.rows;
+    property <int> pressed-key: ta.pressed ? root.key-at(ta.pressed-x, ta.pressed-y) : -1;
+
+    pure function key-at(x: length, y: length) -> int {
+        let column = Math.clamp(Math.floor(x / root.cell-width), 0, root.columns - 1);
+        let row = Math.clamp(Math.floor(y / root.cell-height), 0, root.rows - 1);
+        let key = row * root.columns + column;
+        return key < root.labels.length && (key >= root.enabled.length || root.enabled[key]) ? key : -1;
+    }
+
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    if root.pressed-key >= 0: Rectangle {
+        x: Math.mod(root.pressed-key, root.columns) * root.cell-width;
+        y: Math.floor(root.pressed-key / root.columns) * root.cell-height;
+        width: root.cell-width;
+        height: root.cell-height;
+        background: Theme.pressed;
+    }
+    for column in root.columns - 1: Rectangle {
+        x: (column + 1) * root.cell-width;
+        width: 1px;
+        background: Theme.border;
+    }
+    for row in root.rows - 1: Rectangle {
+        y: (row + 1) * root.cell-height;
+        height: 1px;
+        background: Theme.border;
+    }
+    for label[key] in root.labels: Text {
+        x: Math.mod(key, root.columns) * root.cell-width;
+        y: Math.floor(key / root.columns) * root.cell-height;
+        width: root.cell-width;
+        height: root.cell-height;
+        text: label;
+        color: key >= root.enabled.length || root.enabled[key] ? Theme.text-primary : Theme.text-disabled;
+        font-size: label.character-count > 1 ? 14px : root.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => {
+            let key = root.key-at(self.pressed-x, self.pressed-y);
+            if (key >= 0) {
+                root.key-pressed(key);
+            }
+        }
+    }
+}
+
 component Key inherits Rectangle {
     in property <string> label;
     in property <length> font-size: 22px;
-    in property <bool> enabled: true;
     callback clicked();
-    background: ta.pressed && root.enabled ? Theme.pressed : Theme.surface;
+    background: ta.pressed ? Theme.pressed : Theme.surface;
     border-width: 1px;
     border-color: Theme.border;
-    ta := TouchArea { clicked => { if (root.enabled) { root.clicked(); } } }
+    ta := TouchArea { clicked => { root.clicked(); } }
     Text {
         text: root.label;
         color: Theme.text-primary;
@@ -414,25 +475,22 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
         }
-        GridLayout {
-            Row {
-                for n in 3: Key { label: n + 1; clicked => { root.pin-digit-pressed(n + 1); } }
-            }
-            Row {
-                for n in 3: Key { label: n + 4; clicked => { root.pin-digit-pressed(n + 4); } }
-            }
-            Row {
-                for n in 3: Key { label: n + 7; clicked => { root.pin-digit-pressed(n + 7); } }
-            }
-            Row {
-                Key {
-                    enabled: root.pin-cancelable;
-                    label: root.pin-cancelable ? "Cancel" : "";
-                    font-size: 14px;
-                    clicked => { root.pin-cancel-pressed(); }
+        // Keys 0-8 are digits 1-9, then Cancel, 0 and backspace.
+        KeyGrid {
+            columns: 3;
+            rows: 4;
+            labels: ["1", "2", "3", "4", "5", "6", "7", "8", "9", root.pin-cancelable ? "Cancel" : "", "0", "<"];
+            enabled: [true, true, true, true, true, true, true, true, true, root.pin-cancelable];
+            key-pressed(key) => {
+                if (key < 9) {
+                    root.pin-digit-pressed(key + 1);
+                } else if (key == 9) {
+                    root.pin-cancel-pressed();
+                } else if (key == 10) {
+                    root.pin-digit-pressed(0);
+                } else {
+                    root.pin-backspace-pressed();
                 }
-                Key { label: "0"; clicked => { root.pin-digit-pressed(0); } }
-                Key { label: "<"; clicked => { root.pin-backspace-pressed(); } }
             }
         }
     }
@@ -678,8 +736,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 3 rows x 9 columns = 27 cells for 26 letters; the extra cell is hidden
-    // so the grid stays rectangular. Taller layouts overflow the 170px screen.
+    // 3 rows x 9 columns = 27 cells for 26 letters; the extra cell stays blank.
+    // Taller layouts overflow the 170px screen.
     property <[string]> letter-labels: ["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z"];
 
     if root.screen == 9: VerticalLayout {
@@ -733,25 +791,14 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        GridLayout {
-            for r in 3: Row {
-                for c in 9: Rectangle {
-                    visible: r * 9 + c < 26;
-                    background: key-ta.pressed && root.letter-enabled[r * 9 + c] ? Theme.pressed : Theme.surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    key-ta := TouchArea {
-                        clicked => { if (root.letter-enabled[r * 9 + c]) { root.letter-pressed(r * 9 + c); } }
-                    }
-                    Text {
-                        text: root.letter-labels[r * 9 + c];
-                        color: root.letter-enabled[r * 9 + c] ? Theme.text-primary : Theme.text-disabled;
-                        font-size: 17px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
+        KeyGrid {
+            vertical-stretch: 1;
+            columns: 9;
+            rows: 3;
+            labels: root.letter-labels;
+            enabled: root.letter-enabled;
+            font-size: 17px;
+            key-pressed(key) => { root.letter-pressed(key); }
         }
     }
 
