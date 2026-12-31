@@ -3,23 +3,30 @@
 use crate::AppWindow;
 use corisco_crypto_core::mnemonic_gen;
 use slint::{ModelRc, SharedString, VecModel};
+use zeroize::Zeroizing;
 
 const WORD_ENTRY_SCREEN: i32 = 9;
+/// Longest BIP39 English word; `prefix` is allocated at this size so it never reallocates and leaves a copy behind.
+const MAX_WORD_LEN: usize = 8;
 
 /// `words` are complete wordlist entries; `prefix` is the word in progress.
 pub struct WordEntry {
-    words: Vec<String>,
+    words: Zeroizing<Vec<String>>,
     total: usize,
-    prefix: String,
+    prefix: Zeroizing<String>,
 }
 
 impl WordEntry {
     pub fn new(total: usize) -> Self {
-        Self { words: Vec::new(), total, prefix: String::new() }
+        Self {
+            words: Zeroizing::new(Vec::with_capacity(total)),
+            total,
+            prefix: Zeroizing::new(String::with_capacity(MAX_WORD_LEN)),
+        }
     }
 
     pub fn push_letter(&mut self, idx: i32) {
-        if (0..26).contains(&idx) {
+        if (0..26).contains(&idx) && self.prefix.len() < MAX_WORD_LEN {
             self.prefix.push((b'a' + idx as u8) as char);
         }
     }
@@ -31,7 +38,7 @@ impl WordEntry {
         }
         match self.words.pop() {
             Some(last) => {
-                self.prefix = last;
+                self.prefix.push_str(&Zeroizing::new(last));
                 true
             }
             None => false,
@@ -47,7 +54,7 @@ impl WordEntry {
         self.words.len() >= self.total
     }
 
-    pub fn into_words(self) -> Vec<String> {
+    pub fn into_words(self) -> Zeroizing<Vec<String>> {
         self.words
     }
 

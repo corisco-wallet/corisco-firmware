@@ -45,7 +45,7 @@ enum Stage {
     CurrentPin,
     NewPin { seed: Seed },
     ConfirmNewPin { seed: Seed, first_pin: Zeroizing<String> },
-    PendingVerify { words: Vec<String> },
+    PendingVerify { words: Zeroizing<Vec<String>> },
     PendingCheckPin { pin: Zeroizing<String> },
     PendingStorePin { seed: Seed, pin: Zeroizing<String> },
     PendingFactoryReset,

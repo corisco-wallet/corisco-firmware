@@ -25,6 +25,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 use word_entry::WordEntry;
+use zeroize::Zeroizing;
 
 const PIN_LENGTH: usize = 6;
 const WIPED_REASON: &str = "Too many wrong PIN attempts. The wallet was erased.";
@@ -73,7 +74,7 @@ enum Stage {
         pin: String,
     },
     PendingValidateRecovery {
-        words: Vec<String>,
+        words: Zeroizing<Vec<String>>,
     },
 }
 
