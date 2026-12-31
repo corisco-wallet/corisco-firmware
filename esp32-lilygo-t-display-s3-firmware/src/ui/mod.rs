@@ -4,6 +4,11 @@
 //! rendering, so callbacks only set a `Stage::Pending*`; the loop hands it to a worker thread and
 //! keeps rendering the spinner. The PIN never reaches Slint, only its digit count.
 
+mod options;
+mod word_entry;
+
+pub use options::Options;
+
 use crate::display::Display;
 use crate::power::{self, PowerButton};
 use crate::touch::Touch;
@@ -19,10 +24,14 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
+use word_entry::WordEntry;
+use zeroize::Zeroizing;
 
 const PIN_LENGTH: usize = 6;
-/// Generous for PBKDF2 + AES-GCM; allocated only while the worker runs, before BLE needs the RAM.
-const CRYPTO_WORKER_STACK: usize = 32 * 1024;
+const WIPED_REASON: &str = "Too many wrong PIN attempts. The wallet was erased.";
+/// ~2.3x the measured peak (~3.5KB, AES-GCM decrypt) of PIN and recovery phrase work: small enough
+/// to fit what a live BLE connection leaves, so the spinner and power button keep working.
+const CRYPTO_WORKER_STACK: usize = 8 * 1024;
 
 /// Which path led to the shared `Stage::WordCount`.
 #[derive(Clone, Copy)]
@@ -41,12 +50,7 @@ enum Stage {
         seed: [u8; 64],
         page: usize,
     },
-    /// `words` are complete wordlist entries; `prefix` is the word in progress.
-    WordEntry {
-        words: Vec<String>,
-        total: usize,
-        prefix: String,
-    },
+    WordEntry(WordEntry),
     SetPinFirst {
         seed: [u8; 64],
     },
@@ -70,7 +74,7 @@ enum Stage {
         pin: String,
     },
     PendingValidateRecovery {
-        words: Vec<String>,
+        words: Zeroizing<Vec<String>>,
     },
 }
 
@@ -83,37 +87,17 @@ fn words_model(words: &[String]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(words.iter().map(|w| SharedString::from(w.as_str())).collect::<Vec<_>>()))
 }
 
-fn candidates_for(prefix: &str) -> Vec<&'static str> {
-    mnemonic_gen::wordlist().iter().copied().filter(|w| w.starts_with(prefix)).collect()
-}
-
-/// Shared with `on_suggestion_pressed` so a tapped index resolves to the word that was shown.
-fn top_suggestions(candidates: &[&'static str]) -> Vec<&'static str> {
-    candidates.iter().take(3).copied().collect()
-}
-
-fn suggestions_model(words: &[&str]) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(words.iter().map(|w| SharedString::from(*w)).collect::<Vec<_>>()))
-}
-
-/// Per letter a-z: whether some candidate continues the prefix with it.
-fn letter_enabled_model(candidates: &[&str], prefix_len: usize) -> ModelRc<bool> {
-    let mut flags = [false; 26];
-    for word in candidates {
-        if let Some(&byte) = word.as_bytes().get(prefix_len) {
-            if byte.is_ascii_lowercase() {
-                flags[(byte - b'a') as usize] = true;
-            }
-        }
-    }
-    ModelRc::new(VecModel::from(flags.to_vec()))
-}
-
 /// Renders the current stage onto `ui`.
 fn sync_ui(ui: &AppWindow, flow: &FlowInner) {
     match &flow.stage {
         Stage::Welcome => ui.set_screen(0),
-        Stage::WordCount { .. } => {
+        Stage::WordCount { purpose } => {
+            let (title, question) = match purpose {
+                Purpose::Create => ("Create wallet", "How many words should your recovery phrase have?"),
+                Purpose::Recover => ("Recover wallet", "How many words is your recovery phrase?"),
+            };
+            ui.set_word_count_title(title.into());
+            ui.set_word_count_question(question.into());
             // Keeps `word-entry-error`: a failed recovery lands here and must still show it.
             ui.set_screen(8);
         }
@@ -123,14 +107,7 @@ fn sync_ui(ui: &AppWindow, flow: &FlowInner) {
             ui.set_mnemonic_page_count(words.len().div_ceil(12) as i32);
             ui.set_screen(1);
         }
-        Stage::WordEntry { words, total, prefix } => {
-            ui.set_word_entry_progress(format!("Word {} of {}", words.len() + 1, total).into());
-            ui.set_word_entry_prefix(prefix.as_str().into());
-            let candidates = candidates_for(prefix);
-            ui.set_word_suggestions(suggestions_model(&top_suggestions(&candidates)));
-            ui.set_letter_enabled(letter_enabled_model(&candidates, prefix.len()));
-            ui.set_screen(9);
-        }
+        Stage::WordEntry(entry) => entry.sync(ui),
         Stage::SetPinFirst { .. } => {
             ui.set_pin_title("Set a PIN".into());
             ui.set_pin_error("".into());
@@ -152,7 +129,10 @@ fn sync_ui(ui: &AppWindow, flow: &FlowInner) {
             ui.set_working_label("Loading".into());
             ui.set_screen(6);
         }
-        Stage::Wiped => ui.set_screen(5),
+        Stage::Wiped => {
+            ui.set_wiped_reason(WIPED_REASON.into());
+            ui.set_screen(5);
+        }
         Stage::PendingGenerateMnemonic { .. } => {
             ui.set_working_label("Generating wallet".into());
             ui.set_screen(6);
@@ -327,24 +307,39 @@ fn finish_pending_work(ui: &AppWindow, output: WorkOutput, storage: &Storage) ->
             let _ = storage.reset_failures();
             Stage::Done(seed)
         }
-        WorkOutput::Decrypted(Err(_)) => match storage.record_failure() {
-            Ok(count) if count >= MAX_PIN_ATTEMPTS => {
-                if let Err(e) = storage.wipe() {
-                    log::error!("ui: storage.wipe failed: {e:?}");
-                }
-                Stage::Wiped
-            }
-            Ok(count) => {
-                ui.set_pin_error(format!("Wrong PIN, {} attempts left", MAX_PIN_ATTEMPTS - count).into());
-                Stage::Unlock
-            }
-            Err(e) => {
-                log::error!("ui: storage.record_failure failed: {e:?}");
-                ui.set_pin_error("Storage error, try again".into());
-                Stage::Unlock
-            }
+        WorkOutput::Decrypted(Err(_)) => match record_wrong_pin(ui, storage) {
+            WrongPin::Wiped => Stage::Wiped,
+            WrongPin::Retry => Stage::Unlock,
         },
         WorkOutput::Recovered { seed } => Stage::SetPinFirst { seed },
+    }
+}
+
+enum WrongPin {
+    Retry,
+    /// The seed blob is gone; the caller must not let the wallet be used again without a reboot.
+    Wiped,
+}
+
+/// Counts a wrong PIN toward the lockout and wipes at `MAX_PIN_ATTEMPTS`; shared by every PIN check
+/// so no screen can become an unlimited guessing oracle.
+fn record_wrong_pin(ui: &AppWindow, storage: &Storage) -> WrongPin {
+    match storage.record_failure() {
+        Ok(count) if count >= MAX_PIN_ATTEMPTS => {
+            if let Err(e) = storage.wipe() {
+                log::error!("ui: storage.wipe failed: {e:?}");
+            }
+            WrongPin::Wiped
+        }
+        Ok(count) => {
+            ui.set_pin_error(format!("Wrong PIN, {} attempts left", MAX_PIN_ATTEMPTS - count).into());
+            WrongPin::Retry
+        }
+        Err(e) => {
+            log::error!("ui: storage.record_failure failed: {e:?}");
+            ui.set_pin_error("Storage error, try again".into());
+            WrongPin::Retry
+        }
     }
 }
 
@@ -379,6 +374,7 @@ pub fn run_onboarding_or_unlock(
     let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("AppWindow::new failed: {e:?}"))?;
     ui.set_device_name(ble::device_name().into());
     ui.set_firmware_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
+    ui.set_pin_cancelable(false);
     ui.show().map_err(|e| anyhow::anyhow!("AppWindow::show failed: {e:?}"))?;
 
     let flow = Rc::new(RefCell::new(FlowInner {
@@ -418,11 +414,21 @@ pub fn run_onboarding_or_unlock(
             let word_count = count.max(0) as usize;
             flow.stage = match std::mem::replace(&mut flow.stage, Stage::Welcome) {
                 Stage::WordCount { purpose: Purpose::Create } => Stage::PendingGenerateMnemonic { word_count },
-                Stage::WordCount { purpose: Purpose::Recover } => {
-                    Stage::WordEntry { words: Vec::new(), total: word_count, prefix: String::new() }
-                }
+                Stage::WordCount { purpose: Purpose::Recover } => Stage::WordEntry(WordEntry::new(word_count)),
                 other => other,
             };
+            sync_ui(&ui, &flow);
+        });
+    }
+    {
+        let flow = flow.clone();
+        let ui_weak = ui.as_weak();
+        ui.on_word_count_back_pressed(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut flow = flow.borrow_mut();
+            if let Stage::WordCount { .. } = flow.stage {
+                flow.stage = Stage::Welcome;
+            }
             sync_ui(&ui, &flow);
         });
     }
@@ -470,10 +476,8 @@ pub fn run_onboarding_or_unlock(
         ui.on_letter_pressed(move |idx| {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut flow = flow.borrow_mut();
-            if let Stage::WordEntry { prefix, .. } = &mut flow.stage {
-                if (0..26).contains(&idx) {
-                    prefix.push((b'a' + idx as u8) as char);
-                }
+            if let Stage::WordEntry(entry) = &mut flow.stage {
+                entry.push_letter(idx);
             }
             sync_ui(&ui, &flow);
         });
@@ -485,19 +489,11 @@ pub fn run_onboarding_or_unlock(
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut flow = flow.borrow_mut();
             flow.stage = match std::mem::replace(&mut flow.stage, Stage::Welcome) {
-                Stage::WordEntry { mut words, total, prefix } => {
-                    let candidates = candidates_for(&prefix);
-                    let suggestions = top_suggestions(&candidates);
-                    match suggestions.get(idx.max(0) as usize) {
-                        Some(word) => {
-                            words.push((*word).to_string());
-                            if words.len() >= total {
-                                Stage::PendingValidateRecovery { words }
-                            } else {
-                                Stage::WordEntry { words, total, prefix: String::new() }
-                            }
-                        }
-                        None => Stage::WordEntry { words, total, prefix },
+                Stage::WordEntry(mut entry) => {
+                    if entry.pick_suggestion(idx) {
+                        Stage::PendingValidateRecovery { words: entry.into_words() }
+                    } else {
+                        Stage::WordEntry(entry)
                     }
                 }
                 other => other,
@@ -511,13 +507,16 @@ pub fn run_onboarding_or_unlock(
         ui.on_word_entry_backspace_pressed(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut flow = flow.borrow_mut();
-            if let Stage::WordEntry { words, prefix, .. } = &mut flow.stage {
-                if !prefix.is_empty() {
-                    prefix.pop();
-                } else if let Some(last) = words.pop() {
-                    *prefix = last;
+            flow.stage = match std::mem::replace(&mut flow.stage, Stage::Welcome) {
+                Stage::WordEntry(mut entry) => {
+                    if entry.backspace() {
+                        Stage::WordEntry(entry)
+                    } else {
+                        Stage::WordCount { purpose: Purpose::Recover }
+                    }
                 }
-            }
+                other => other,
+            };
             sync_ui(&ui, &flow);
         });
     }

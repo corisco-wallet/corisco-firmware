@@ -4,7 +4,7 @@
 //! bytes is zeroed before it is freed.
 
 use esp_idf_svc::hal::cpu::Core;
-use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
+use esp_idf_svc::hal::task::thread::{MallocCap, ThreadSpawnConfiguration};
 use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -15,12 +15,14 @@ const HEAP_HEADROOM: usize = 16 * 1024;
 /// Kept clear below the scrubbing frame's locals: the Xtensa window-spill area sits just under SP.
 const SCRUB_SP_MARGIN: usize = 256;
 
-/// Whether internal RAM has a contiguous block for a `stack_size` worker stack plus headroom.
+/// Whether internal RAM has a contiguous block for a `stack_size` worker stack, and headroom besides.
+/// The headroom needn't be contiguous with the stack, so it is checked against all free memory.
 pub fn has_room_for(stack_size: usize) -> bool {
     let largest_block = largest_internal_block();
-    let fits = largest_block >= stack_size + HEAP_HEADROOM;
+    let free = unsafe { esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL) };
+    let fits = largest_block >= stack_size && free >= stack_size + HEAP_HEADROOM;
     if !fits {
-        log::warn!("worker: largest internal block {largest_block} too small for a {stack_size} stack");
+        log::warn!("worker: no room for a {stack_size} stack (free {free}, largest block {largest_block})");
     }
     fits
 }
@@ -93,6 +95,8 @@ where
         name: Some(c"crypto"),
         priority: 1,
         pin_to_core: Some(Core::Core1),
+        // The stack holds PIN, seed and key bytes: never let it land in PSRAM.
+        stack_alloc_caps: MallocCap::Internal | MallocCap::Cap8bit,
         ..Default::default()
     };
     if let Err(e) = worker_conf.set() {
