@@ -88,3 +88,16 @@ CONFIG_BT_NIMBLE_NVS_PERSIST=y
 # CONFIG_ESP_MAIN_TASK_STACK_SIZE turned out not to have the slack it
 # looked like it had (see that setting's own comment).
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=16384
+
+# The T-Display-S3's ESP32-S3R8 has 8MB octal PSRAM. Only memory that asks for it lands there
+# (USE_CAPS_ALLOC): malloc, and so the whole Rust heap with every seed, key, PIN and FROST nonce,
+# stays in internal RAM. The NimBLE host is the one opt-in user: its buffers hold what goes over
+# the air anyway, plus pairing state whose bond keys NVS already stores in the clear. That frees
+# internal RAM a live connection used to take from the UI and signing.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+# Saves ~0.75s per boot; the driver still checks the chip's ID and good-die flag.
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
