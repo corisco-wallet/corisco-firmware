@@ -310,7 +310,7 @@ export component AppWindow inherits Window {
     // 0=Welcome 1=Mnemonic 2=Pin 3=Home 4=SignConfirm 5=Wiped 6=Working
     // 7=Pairing 8=WordCount 9=WordEntry 10=FactoryResetConfirm 11=Options
     // 12=SigningModeWarning 13=PowerOff 14=LoginConfirm 15=SigningMode 16=Wallet
-    // 17=PublicKey 18=Device 19=About 20=Notice
+    // 17=PublicKey 18=Device 19=About 20=Notice 21=PaymentConfirm 22=UncheckedClaim
     in-out property <int> screen: 0;
 
     // SecurityIOCap::DisplayOnly: the passkey must be shown here (ble.rs's on_passkey_request).
@@ -350,6 +350,15 @@ export component AppWindow inherits Window {
     // only carries a sighash). Empty when the app didn't supply them.
     in property <string> sign-amount-sats: "";
     in property <string> sign-destination: "";
+
+    // Read by the device from the invoice it checks every signature against.
+    in property <string> payment-amount: "";
+    // Two sizes, as an amount must never be cut off and the font is only embedded in fixed sizes.
+    in property <bool> payment-amount-long: false;
+    in property <string> payment-max-fee: "";
+    in property <string> payment-code: "";
+    // Written by the payee, so it must never look like something the device says.
+    in property <string> payment-note: "";
 
     in property <string> wiped-reason: "";
 
@@ -585,6 +594,13 @@ export component AppWindow inherits Window {
                 text: root.sign-amount-sats == "" ? "Confirm signature" : "Send " + root.sign-amount-sats + " sats";
                 color: Theme.accent;
                 font-size: 20px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Not checked by this device";
+                color: Theme.warning;
+                font-size: 12px;
                 font-weight: 700;
                 horizontal-alignment: center;
             }
@@ -1125,6 +1141,57 @@ export component AppWindow inherits Window {
             }
             OutlineButton {
                 text: "Reject";
+                clicked => { root.prompt-decline-pressed(); }
+            }
+        }
+    }
+
+    if root.screen == 21: VerticalLayout {
+        Tile {
+            alignment: center;
+            inset: 8px;
+            spacing: 4px;
+            if !root.payment-amount-long: Text {
+                text: "Send " + root.payment-amount + " sats";
+                color: Theme.accent;
+                font-size: 22px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            if root.payment-amount-long: Text {
+                text: "Send " + root.payment-amount + " sats";
+                color: Theme.accent;
+                font-size: 16px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Fee up to " + root.payment-max-fee + " sats";
+                color: Theme.text-primary;
+                font-size: 14px;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Invoice contains pp5 " + root.payment-code;
+                color: Theme.text-primary;
+                font-size: 14px;
+                horizontal-alignment: center;
+            }
+            if root.payment-note != "": Text {
+                text: "Payee's note: " + root.payment-note;
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            PrimaryButton {
+                text: "Accept";
+                clicked => { root.prompt-accept-pressed(); }
+            }
+            OutlineButton {
+                text: "Decline";
                 clicked => { root.prompt-decline-pressed(); }
             }
         }

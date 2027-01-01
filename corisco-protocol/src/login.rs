@@ -172,6 +172,16 @@ mod tests {
                 threshold: 2,
                 num_shares: 3,
             },
+            Request::ApprovePayment { invoice: "lnbc1".into(), amount_sats: None, max_fee_sats: 0 },
+            Request::SignTx {
+                commitment_id: 0,
+                leaf_id: "leaf".into(),
+                transaction: vec![],
+                prevouts: vec![],
+                statechain_commitments: vec![],
+                verifying_key: vec![],
+                adaptor_public_key: None,
+            },
         ]
     }
 

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use corisco_crypto_core::frost::{NonceCommitment, SigningCommitments, SigningNonces};
 use corisco_crypto_core::SparkKeyRoots;
@@ -21,9 +21,12 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
+use corisco_policy::{Approval, PaymentRequest, PrevOut, Spend, Transaction};
 use corisco_protocol::login::{self, Access, LoginGate, PromptId, SessionId};
 pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
-use corisco_protocol::{KeyDerivationRef, LoginOutcome, Request, Response, ShareWire};
+use corisco_protocol::{
+    KeyDerivationRef, LoginOutcome, PrevOutWire, Request, Response, ShareWire, StatechainCommitment,
+};
 
 use crate::pending::{AuthorizedLeaves, PendingStore};
 
@@ -57,6 +60,20 @@ fn share_wire(vs: corisco_crypto_core::vss::VerifiableSecretShare) -> ShareWire 
         share: vs.share.share.to_vec(),
         proofs: vs.proofs.iter().map(|p| p.to_vec()).collect(),
     }
+}
+
+fn parse_commitments(
+    commitments: Vec<StatechainCommitment>,
+) -> Result<BTreeMap<Identifier, SigningCommitments>, String> {
+    commitments
+        .into_iter()
+        .map(|commitment| {
+            let id = Identifier::deserialize(&commitment.identifier).map_err(|e| format!("{e:?}"))?;
+            let hiding = NonceCommitment::deserialize(&commitment.hiding).map_err(|e| format!("{e:?}"))?;
+            let binding = NonceCommitment::deserialize(&commitment.binding).map_err(|e| format!("{e:?}"))?;
+            Ok((id, SigningCommitments::new(hiding, binding)))
+        })
+        .collect()
 }
 
 fn err(message: impl std::fmt::Display) -> Response {
@@ -121,22 +138,10 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 Err(e) => return Some(err(format!("{e:?}"))),
             };
 
-            let mut statechain_commitment_map: BTreeMap<Identifier, SigningCommitments> = BTreeMap::new();
-            for sc in statechain_commitments {
-                let id = match Identifier::deserialize(&sc.identifier) {
-                    Ok(id) => id,
-                    Err(e) => return Some(err(format!("{e:?}"))),
-                };
-                let hiding = match NonceCommitment::deserialize(&sc.hiding) {
-                    Ok(h) => h,
-                    Err(e) => return Some(err(format!("{e:?}"))),
-                };
-                let binding = match NonceCommitment::deserialize(&sc.binding) {
-                    Ok(b) => b,
-                    Err(e) => return Some(err(format!("{e:?}"))),
-                };
-                statechain_commitment_map.insert(id, SigningCommitments::new(hiding, binding));
-            }
+            let statechain_commitments = match parse_commitments(statechain_commitments) {
+                Ok(commitments) => commitments,
+                Err(e) => return Some(err(e)),
+            };
 
             // Boxed: mpsc allocates ~31 slots per block, and by value this struct makes that a
             // ~20KB allocation on a chip short of contiguous internal RAM.
@@ -146,7 +151,7 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 leaf_key,
                 nonce,
                 self_commitment,
-                statechain_commitments: statechain_commitment_map,
+                statechain_commitments,
                 verifying_key,
                 adaptor_public_key,
                 amount_sats,
@@ -198,6 +203,36 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 responder,
             })
         }
+        Request::ApprovePayment { invoice, amount_sats, max_fee_sats } => {
+            return defer(Work::ApprovePayment {
+                signer: signer.clone(),
+                invoice,
+                amount_sats,
+                max_fee_sats,
+                responder,
+            })
+        }
+        Request::SignTx {
+            commitment_id,
+            leaf_id,
+            transaction,
+            prevouts,
+            statechain_commitments,
+            verifying_key,
+            adaptor_public_key,
+        } => {
+            return defer(Work::SignTx(Box::new(SignTxRequest {
+                signer: signer.clone(),
+                commitment_id,
+                leaf_id,
+                transaction,
+                prevouts,
+                statechain_commitments,
+                verifying_key,
+                adaptor_public_key,
+                responder,
+            })))
+        }
     })
 }
 
@@ -218,6 +253,8 @@ struct Signer {
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
     claimed_leaves: Mutex<AuthorizedLeaves>,
+    /// The payment the user approved, and the session it was approved in.
+    approval: Mutex<Option<(SessionId, Approval)>>,
     login: Arc<Mutex<LoginGate>>,
     confirm_tx: mpsc::Sender<Confirmation>,
     work_tx: mpsc::Sender<DeferredRequest>,
@@ -260,7 +297,9 @@ impl ResponseChannel {
 /// Something the user has to accept or decline on the device.
 pub enum Confirmation {
     Login(Box<LoginConfirmationRequest>),
+    /// One signature from an app older than `SignTx`, whose details the device can't check.
     Sign(Box<SignConfirmationRequest>),
+    Payment(Box<PaymentConfirmationRequest>),
 }
 
 impl Confirmation {
@@ -269,6 +308,7 @@ impl Confirmation {
         match self {
             Self::Login(req) => req.responder.is_live(),
             Self::Sign(req) => req.responder.is_live(),
+            Self::Payment(req) => req.responder.is_live(),
         }
     }
 
@@ -276,7 +316,7 @@ impl Confirmation {
     pub fn timeout(&self) -> Option<Duration> {
         match self {
             Self::Login(_) => Some(login::LOGIN_TIMEOUT),
-            Self::Sign(_) => None,
+            Self::Sign(_) | Self::Payment(_) => None,
         }
     }
 
@@ -286,6 +326,7 @@ impl Confirmation {
             Self::Login(req) if accept => complete_login(*req, LoginOutcome::Approved),
             Self::Login(req) => complete_login(*req, LoginOutcome::Declined),
             Self::Sign(req) => complete_sign(req, accept),
+            Self::Payment(req) => complete_payment(*req, accept),
         }
     }
 
@@ -293,7 +334,7 @@ impl Confirmation {
     pub fn time_out(self) {
         match self {
             Self::Login(req) => complete_login(*req, LoginOutcome::TimedOut),
-            Self::Sign(req) => complete_sign(req, false),
+            other => other.complete(false),
         }
     }
 }
@@ -361,6 +402,80 @@ fn complete_sign(req: Box<SignConfirmationRequest>, accept: bool) {
     req.responder.send(&response);
 }
 
+/// A payment waiting for the one tap that covers all its signatures.
+pub struct PaymentConfirmationRequest {
+    pub payment: PaymentRequest,
+    signer: Arc<Signer>,
+    responder: ResponseChannel,
+}
+
+fn complete_payment(request: PaymentConfirmationRequest, accept: bool) {
+    let PaymentConfirmationRequest { payment, signer, responder } = request;
+    if !responder.is_live() {
+        return;
+    }
+    *signer.approval.lock().unwrap() = accept.then(|| (responder.session, payment.approve(Instant::now())));
+    responder.send(&Response::PaymentApproval { approved: accept });
+}
+
+struct SignTxRequest {
+    signer: Arc<Signer>,
+    commitment_id: u32,
+    leaf_id: String,
+    transaction: Vec<u8>,
+    prevouts: Vec<PrevOutWire>,
+    statechain_commitments: Vec<StatechainCommitment>,
+    verifying_key: Vec<u8>,
+    adaptor_public_key: Option<Vec<u8>>,
+    responder: ResponseChannel,
+}
+
+impl SignTxRequest {
+    fn sign(self) -> Result<Response, String> {
+        // Taken first, so a refused request still uses up its nonce.
+        let pending = self.signer.pending_commitments.lock().unwrap().take(self.commitment_id);
+        let (nonce, self_commitment) =
+            pending.ok_or_else(|| format!("unknown or already-used commitment_id: {}", self.commitment_id))?;
+        let message = self.message_to_sign()?;
+        let leaf_key = self.signer.roots.derive_leaf_key(&self.leaf_id).map_err(|e| format!("{e:?}"))?;
+        let signature_share = corisco_crypto_core::frost::frost_sign(
+            &message,
+            &leaf_key,
+            &nonce,
+            self_commitment,
+            parse_commitments(self.statechain_commitments)?,
+            &self.verifying_key,
+            self.adaptor_public_key.as_deref(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        Ok(Response::Sign { signature_share })
+    }
+
+    fn message_to_sign(&self) -> Result<[u8; 32], String> {
+        let transaction = Transaction::parse(&self.transaction).ok_or("transaction can't be read")?;
+        let prevouts: Vec<PrevOut> =
+            self.prevouts.iter().map(|p| PrevOut { sats: p.sats, script: p.script.clone() }).collect();
+        if self.signer.blind_signing.load(Ordering::Relaxed) {
+            return transaction.sighash(&prevouts).ok_or_else(|| "transaction doesn't match its prevouts".into());
+        }
+        let spend = Spend {
+            leaf_id: &self.leaf_id,
+            transaction: &transaction,
+            prevouts: &prevouts,
+            has_adaptor: self.adaptor_public_key.is_some(),
+        };
+        let mut approval = self.signer.approval.lock().unwrap();
+        let approval = approval.as_mut().filter(|(session, _)| *session == self.responder.session);
+        spend
+            .check(
+                || self.signer.roots.derive_leaf_public_key(&self.leaf_id).ok(),
+                approval.map(|(_, approval)| approval),
+                Instant::now(),
+            )
+            .map_err(|refused| format!("not signed: {refused}"))
+    }
+}
+
 /// Work moved off the NimBLE host task's stack (see `handle_request`).
 pub struct DeferredRequest(Work);
 
@@ -411,6 +526,14 @@ enum Work {
         num_shares: u32,
         responder: ResponseChannel,
     },
+    ApprovePayment {
+        signer: Arc<Signer>,
+        invoice: String,
+        amount_sats: Option<u64>,
+        max_fee_sats: u64,
+        responder: ResponseChannel,
+    },
+    SignTx(Box<SignTxRequest>),
 }
 
 impl Work {
@@ -422,8 +545,10 @@ impl Work {
             | Self::SignEcdsaIdentity { responder, .. }
             | Self::SubtractAndSplitSecretWithProofs { responder, .. }
             | Self::DecryptEciesToPublicKey { responder, .. }
-            | Self::SubtractSplitAndEncrypt { responder, .. } => responder,
+            | Self::SubtractSplitAndEncrypt { responder, .. }
+            | Self::ApprovePayment { responder, .. } => responder,
             Self::AutoSign { req } => &req.responder,
+            Self::SignTx(req) => &req.responder,
         }
     }
 }
@@ -512,6 +637,29 @@ pub fn run_deferred(req: DeferredRequest) {
             responder.send(&response);
         }
         Work::AutoSign { req } => complete_sign(req, true),
+        Work::ApprovePayment { signer, invoice, amount_sats, max_fee_sats, responder } => {
+            let identity_key = signer.roots.identity.public_key_compressed();
+            let payment = match PaymentRequest::new(&invoice, amount_sats, max_fee_sats, &identity_key) {
+                Ok(payment) => payment,
+                Err(e) => {
+                    responder.send(&err(format!("can't read the invoice: {e:?}")));
+                    return;
+                }
+            };
+            if signer.blind_signing.load(Ordering::Relaxed) {
+                responder.send(&Response::PaymentApproval { approved: true });
+                return;
+            }
+            let confirm_tx = signer.confirm_tx.clone();
+            let request = Box::new(PaymentConfirmationRequest { payment, signer, responder });
+            if confirm_tx.send(Confirmation::Payment(request)).is_err() {
+                log::error!("ble: no confirmation receiver (UI thread gone?)");
+            }
+        }
+        Work::SignTx(request) => {
+            let responder = request.responder.clone();
+            responder.send(&request.sign().unwrap_or_else(err));
+        }
         Work::SubtractSplitAndEncrypt {
             signer,
             first,
@@ -706,6 +854,7 @@ pub fn run(
         pending_commitments: Mutex::new(PendingStore::new()),
         next_commitment_id: AtomicU32::new(0),
         claimed_leaves: Mutex::new(AuthorizedLeaves::default()),
+        approval: Mutex::new(None),
         login: Arc::new(Mutex::new(LoginGate::new())),
         confirm_tx,
         work_tx,

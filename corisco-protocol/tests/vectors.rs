@@ -82,6 +82,25 @@ fn requests() -> Vec<(String, Request)> {
     // Varint boundary: lengths of 127/128 bytes are 1 vs 2 length bytes.
     v.push(("SignSchnorrIdentity/len127".into(), Request::SignSchnorrIdentity { message: bytes(127, 0) }));
     v.push(("SignSchnorrIdentity/len128".into(), Request::SignSchnorrIdentity { message: bytes(128, 0) }));
+    let approve = |amount_sats, max_fee_sats| Request::ApprovePayment {
+        invoice: "lnbc2500u1example".into(),
+        amount_sats,
+        max_fee_sats,
+    };
+    v.push(("ApprovePayment/invoiceAmount".into(), approve(None, 710)));
+    v.push(("ApprovePayment/chosenAmount".into(), approve(Some(5_000_000_000), 5_000_000_001)));
+    let prevout = |sats, seed| PrevOutWire { sats, script: bytes(34, seed) };
+    let sign_tx = |prevouts, adaptor_public_key| Request::SignTx {
+        commitment_id: 70_000,
+        leaf_id: "leaf-1".into(),
+        transaction: bytes(150, 8),
+        prevouts,
+        statechain_commitments: vec![sc(10), sc(20)],
+        verifying_key: bytes(33, 4),
+        adaptor_public_key,
+    };
+    v.push(("SignTx/minimal".into(), sign_tx(vec![prevout(1000, 1)], None)));
+    v.push(("SignTx/full".into(), sign_tx(vec![prevout(5_000_000_000, 1), prevout(330, 2)], Some(bytes(33, 5)))));
     v
 }
 
@@ -103,6 +122,8 @@ fn responses() -> Vec<(String, Response)> {
         ("LoginResult/Approved".into(), Response::LoginResult { outcome: LoginOutcome::Approved }),
         ("LoginResult/Declined".into(), Response::LoginResult { outcome: LoginOutcome::Declined }),
         ("LoginResult/TimedOut".into(), Response::LoginResult { outcome: LoginOutcome::TimedOut }),
+        ("PaymentApproval/approved".into(), Response::PaymentApproval { approved: true }),
+        ("PaymentApproval/declined".into(), Response::PaymentApproval { approved: false }),
     ]
 }
 
@@ -122,7 +143,9 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Request::DecryptEciesToPublicKey { .. }
         | Request::SubtractSplitAndEncrypt { .. }
         | Request::GetDeviceInfo
-        | Request::ConfirmLogin => {}
+        | Request::ConfirmLogin
+        | Request::ApprovePayment { .. }
+        | Request::SignTx { .. } => {}
     }
     match resp {
         Response::Commit { .. }
@@ -133,7 +156,8 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Response::Shares { .. }
         | Response::SubtractSplitAndEncrypt { .. }
         | Response::DeviceInfo(_)
-        | Response::LoginResult { .. } => {}
+        | Response::LoginResult { .. }
+        | Response::PaymentApproval { .. } => {}
     }
 }
 
