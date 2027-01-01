@@ -116,6 +116,18 @@ pub enum Request {
         verifying_key: Vec<u8>,
         adaptor_public_key: Option<Vec<u8>>,
     },
+    /// `SubtractAndSplitSecretWithProofs` for a coin sent by the Spark service provider. Answers
+    /// `Error` for any other sender; the app then uses the older request, which may prompt.
+    ClaimLeaf {
+        leaf_id: String,
+        transfer_id: String,
+        /// The incoming key, ECIES-encrypted to this wallet.
+        ciphertext: Vec<u8>,
+        /// The sender's signature over the three fields above.
+        sender_signature: Vec<u8>,
+        threshold: u32,
+        num_shares: u32,
+    },
 }
 
 /// Mirrors the SDK's `KeyDerivation` union.

@@ -1197,6 +1197,42 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.screen == 22: VerticalLayout {
+        Tile {
+            alignment: center;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Icon { source: @image-url("./icons/warning.svg"); color: Theme.warning; size: 22px; }
+                Text {
+                    text: "Receive unchecked?";
+                    color: Theme.warning;
+                    font-size: 20px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: "This device can't check this transfer. If you allow it, your phone could spend without asking here. Updating the app may fix this.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            PrimaryButton {
+                text: "Allow";
+                clicked => { root.prompt-accept-pressed(); }
+            }
+            OutlineButton {
+                text: "Decline";
+                clicked => { root.prompt-decline-pressed(); }
+            }
+        }
+    }
+
     if root.screen == 13: VerticalLayout {
         Tile {
             alignment: center;

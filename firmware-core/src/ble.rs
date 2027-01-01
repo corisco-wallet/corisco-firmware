@@ -21,7 +21,7 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
-use corisco_policy::{Approval, PaymentRequest, PrevOut, Spend, Transaction};
+use corisco_policy::{Approval, Consent, PaymentRequest, PrevOut, Spend, Transaction, UncheckedClaims};
 use corisco_protocol::login::{self, Access, LoginGate, PromptId, SessionId};
 pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
 use corisco_protocol::{
@@ -60,6 +60,24 @@ fn share_wire(vs: corisco_crypto_core::vss::VerifiableSecretShare) -> ShareWire 
         share: vs.share.share.to_vec(),
         proofs: vs.proofs.iter().map(|p| p.to_vec()).collect(),
     }
+}
+
+/// Splits `first - second` between Spark's operators. Check where `first` comes from, or ask the
+/// user, before calling this.
+fn split_difference(
+    roots: &SparkKeyRoots,
+    first: &KeyDerivationRef,
+    second: &KeyDerivationRef,
+    threshold: u32,
+    num_shares: u32,
+) -> Result<Vec<ShareWire>, String> {
+    let difference = corisco_crypto_core::subtract_private_keys(
+        &resolve_private_key(roots, first)?,
+        &resolve_private_key(roots, second)?,
+    );
+    let shares =
+        corisco_crypto_core::vss::split_secret_with_proofs(&difference, threshold as usize, num_shares as usize)?;
+    Ok(shares.into_iter().map(share_wire).collect())
 }
 
 fn parse_commitments(
@@ -180,14 +198,30 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetDeviceInfo => Response::DeviceInfo(signer.device_info.clone()),
         Request::ConfirmLogin => err("ConfirmLogin is answered by the login gate"),
         Request::SubtractAndSplitSecretWithProofs { first, second, threshold, num_shares } => {
-            return defer(Work::SubtractAndSplitSecretWithProofs {
+            let session = responder.session;
+            let claim = Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
                 first,
                 second,
                 threshold,
                 num_shares,
                 responder,
-            })
+            };
+            if signer.blind_signing.load(Ordering::Relaxed) {
+                return defer(claim);
+            }
+            let consent = signer.unchecked_claims.lock().unwrap().request(session);
+            match consent {
+                Consent::Allowed => return defer(claim),
+                Consent::Refused => err("receiving was not allowed on the device"),
+                Consent::Ask => {
+                    let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), session });
+                    if signer.confirm_tx.send(Confirmation::UncheckedClaim(claim)).is_err() {
+                        return Some(err("no confirmation receiver (UI thread gone?)"));
+                    }
+                    return None;
+                }
+            }
         }
         Request::DecryptEciesToPublicKey { ciphertext } => {
             return defer(Work::DecryptEciesToPublicKey { signer: signer.clone(), ciphertext, responder })
@@ -233,6 +267,18 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 responder,
             })))
         }
+        Request::ClaimLeaf { leaf_id, transfer_id, ciphertext, sender_signature, threshold, num_shares } => {
+            return defer(Work::ClaimLeaf(Box::new(ClaimLeafRequest {
+                signer: signer.clone(),
+                leaf_id,
+                transfer_id,
+                ciphertext,
+                sender_signature,
+                threshold,
+                num_shares,
+                responder,
+            })))
+        }
     })
 }
 
@@ -253,6 +299,7 @@ struct Signer {
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
     claimed_leaves: Mutex<AuthorizedLeaves>,
+    unchecked_claims: Mutex<UncheckedClaims<SessionId>>,
     /// The payment the user approved, and the session it was approved in.
     approval: Mutex<Option<(SessionId, Approval)>>,
     login: Arc<Mutex<LoginGate>>,
@@ -300,6 +347,8 @@ pub enum Confirmation {
     /// One signature from an app older than `SignTx`, whose details the device can't check.
     Sign(Box<SignConfirmationRequest>),
     Payment(Box<PaymentConfirmationRequest>),
+    /// Receiving with an app older than `ClaimLeaf`, or from someone other than the provider.
+    UncheckedClaim(Box<UncheckedClaimRequest>),
 }
 
 impl Confirmation {
@@ -309,6 +358,7 @@ impl Confirmation {
             Self::Login(req) => req.responder.is_live(),
             Self::Sign(req) => req.responder.is_live(),
             Self::Payment(req) => req.responder.is_live(),
+            Self::UncheckedClaim(req) => req.claim.responder().is_live(),
         }
     }
 
@@ -316,7 +366,7 @@ impl Confirmation {
     pub fn timeout(&self) -> Option<Duration> {
         match self {
             Self::Login(_) => Some(login::LOGIN_TIMEOUT),
-            Self::Sign(_) | Self::Payment(_) => None,
+            Self::Sign(_) | Self::Payment(_) | Self::UncheckedClaim(_) => None,
         }
     }
 
@@ -327,6 +377,7 @@ impl Confirmation {
             Self::Login(req) => complete_login(*req, LoginOutcome::Declined),
             Self::Sign(req) => complete_sign(req, accept),
             Self::Payment(req) => complete_payment(*req, accept),
+            Self::UncheckedClaim(req) => complete_unchecked_claim(*req, accept),
         }
     }
 
@@ -418,6 +469,25 @@ fn complete_payment(request: PaymentConfirmationRequest, accept: bool) {
     responder.send(&Response::PaymentApproval { approved: accept });
 }
 
+/// A claim the device can't check, held until the user decides for this connection.
+pub struct UncheckedClaimRequest {
+    claim: Work,
+    signer: Arc<Signer>,
+    session: SessionId,
+}
+
+fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
+    let UncheckedClaimRequest { claim, signer, session } = request;
+    if !signer.unchecked_claims.lock().unwrap().answer(session, accept) {
+        return;
+    }
+    if accept {
+        run_deferred(DeferredRequest(claim));
+    } else if claim.responder().is_live() {
+        claim.responder().send(&err("receiving was not allowed on the device"));
+    }
+}
+
 struct SignTxRequest {
     signer: Arc<Signer>,
     commitment_id: u32,
@@ -473,6 +543,34 @@ impl SignTxRequest {
                 Instant::now(),
             )
             .map_err(|refused| format!("not signed: {refused}"))
+    }
+}
+
+struct ClaimLeafRequest {
+    signer: Arc<Signer>,
+    leaf_id: String,
+    transfer_id: String,
+    ciphertext: Vec<u8>,
+    sender_signature: Vec<u8>,
+    threshold: u32,
+    num_shares: u32,
+    responder: ResponseChannel,
+}
+
+impl ClaimLeafRequest {
+    fn claim(self) -> Result<Response, String> {
+        let Self { signer, leaf_id, transfer_id, ciphertext, sender_signature, threshold, num_shares, .. } = self;
+        if !corisco_policy::is_sent_by_provider(&leaf_id, &transfer_id, &ciphertext, &sender_signature) {
+            return Err("the sender is not the Spark service provider".into());
+        }
+        let shares = split_difference(
+            &signer.roots,
+            &KeyDerivationRef::Ecies { ciphertext },
+            &KeyDerivationRef::Leaf { leaf_id },
+            threshold,
+            num_shares,
+        )?;
+        Ok(Response::Shares { shares })
     }
 }
 
@@ -534,6 +632,7 @@ enum Work {
         responder: ResponseChannel,
     },
     SignTx(Box<SignTxRequest>),
+    ClaimLeaf(Box<ClaimLeafRequest>),
 }
 
 impl Work {
@@ -549,6 +648,7 @@ impl Work {
             | Self::ApprovePayment { responder, .. } => responder,
             Self::AutoSign { req } => &req.responder,
             Self::SignTx(req) => &req.responder,
+            Self::ClaimLeaf(req) => &req.responder,
         }
     }
 }
@@ -603,24 +703,13 @@ pub fn run_deferred(req: DeferredRequest) {
                 responder.send(&err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
                 return;
             };
-            let response =
-                match (resolve_private_key(&signer.roots, &first), resolve_private_key(&signer.roots, &second)) {
-                    (Ok(a), Ok(b)) => {
-                        let diff = corisco_crypto_core::subtract_private_keys(&a, &b);
-                        match corisco_crypto_core::vss::split_secret_with_proofs(
-                            &diff,
-                            threshold as usize,
-                            num_shares as usize,
-                        ) {
-                            Ok(shares) => {
-                                signer.claimed_leaves.lock().unwrap().authorize(claimed_leaf_id);
-                                Response::Shares { shares: shares.into_iter().map(share_wire).collect() }
-                            }
-                            Err(e) => err(e),
-                        }
-                    }
-                    (Err(e), _) | (_, Err(e)) => err(e),
-                };
+            let response = match split_difference(&signer.roots, &first, &second, threshold, num_shares) {
+                Ok(shares) => {
+                    signer.claimed_leaves.lock().unwrap().authorize(claimed_leaf_id);
+                    Response::Shares { shares }
+                }
+                Err(e) => err(e),
+            };
             responder.send(&response);
         }
         Work::DecryptEciesToPublicKey { signer, ciphertext, responder } => {
@@ -659,6 +748,10 @@ pub fn run_deferred(req: DeferredRequest) {
         Work::SignTx(request) => {
             let responder = request.responder.clone();
             responder.send(&request.sign().unwrap_or_else(err));
+        }
+        Work::ClaimLeaf(request) => {
+            let responder = request.responder.clone();
+            responder.send(&request.claim().unwrap_or_else(err));
         }
         Work::SubtractSplitAndEncrypt {
             signer,
@@ -854,6 +947,7 @@ pub fn run(
         pending_commitments: Mutex::new(PendingStore::new()),
         next_commitment_id: AtomicU32::new(0),
         claimed_leaves: Mutex::new(AuthorizedLeaves::default()),
+        unchecked_claims: Mutex::new(UncheckedClaims::new()),
         approval: Mutex::new(None),
         login: Arc::new(Mutex::new(LoginGate::new())),
         confirm_tx,

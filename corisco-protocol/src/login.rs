@@ -182,6 +182,14 @@ mod tests {
                 verifying_key: vec![],
                 adaptor_public_key: None,
             },
+            Request::ClaimLeaf {
+                leaf_id: "leaf".into(),
+                transfer_id: "transfer".into(),
+                ciphertext: vec![],
+                sender_signature: vec![],
+                threshold: 2,
+                num_shares: 3,
+            },
         ]
     }
 

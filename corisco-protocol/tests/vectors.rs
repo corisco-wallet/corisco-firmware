@@ -101,6 +101,17 @@ fn requests() -> Vec<(String, Request)> {
     };
     v.push(("SignTx/minimal".into(), sign_tx(vec![prevout(1000, 1)], None)));
     v.push(("SignTx/full".into(), sign_tx(vec![prevout(5_000_000_000, 1), prevout(330, 2)], Some(bytes(33, 5)))));
+    v.push((
+        "ClaimLeaf".into(),
+        Request::ClaimLeaf {
+            leaf_id: "leaf-1".into(),
+            transfer_id: "transfer-1".into(),
+            ciphertext: bytes(129, 3),
+            sender_signature: bytes(70, 6),
+            threshold: 2,
+            num_shares: 3,
+        },
+    ));
     v
 }
 
@@ -145,7 +156,8 @@ fn every_variant_needs_a_vector(req: &Request, resp: &Response) {
         | Request::GetDeviceInfo
         | Request::ConfirmLogin
         | Request::ApprovePayment { .. }
-        | Request::SignTx { .. } => {}
+        | Request::SignTx { .. }
+        | Request::ClaimLeaf { .. } => {}
     }
     match resp {
         Response::Commit { .. }

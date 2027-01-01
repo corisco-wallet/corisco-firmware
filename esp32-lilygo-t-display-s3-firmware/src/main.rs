@@ -264,6 +264,7 @@ impl Prompt {
             ble::Confirmation::Sign(_) => 4,
             ble::Confirmation::Login(_) => 14,
             ble::Confirmation::Payment(_) => 21,
+            ble::Confirmation::UncheckedClaim(_) => 22,
         }
     }
 
@@ -301,7 +302,7 @@ fn show_prompt(ui: &AppWindow, pending: &PendingPrompt, confirmation: ble::Confi
             ui.set_payment_note(displayable(&req.payment.description).into());
             ui.set_payment_code(group_by_four(&req.payment.payment_code).into());
         }
-        ble::Confirmation::Login(_) => {}
+        ble::Confirmation::Login(_) | ble::Confirmation::UncheckedClaim(_) => {}
     }
     let prompt = Prompt { confirmation, received: Instant::now(), visible_since: None };
     ui.set_screen(prompt.screen());
