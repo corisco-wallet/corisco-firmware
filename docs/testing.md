@@ -32,7 +32,8 @@ provisioned device (see `esp32-lilygo-t-display-s3-firmware/README.md`), create 
 from the `receiver` wallet below (`createinvoice <amount> <memo> false
 false`), and pay it from the app. With blind signing on (the default) the
 device signs straight away; with it off, confirming on the device's own
-screen completes the payment.
+screen completes the payment. An app that sends `ApprovePayment` needs one
+tap; an older one needs a tap per signature.
 
 ## receiver (unfunded)
 
