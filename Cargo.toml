@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["corisco-protocol", "firmware-core", "esp32-lilygo-t-display-s3-firmware"]
+members = ["corisco-policy", "corisco-protocol", "firmware-core", "esp32-lilygo-t-display-s3-firmware"]
 
 [workspace.dependencies]
+corisco-policy = { path = "corisco-policy" }
 corisco-protocol = { path = "corisco-protocol" }
 # Signing logic (github.com/corisco-wallet/crypto-core). Its frost `rev` must match the one below;
 # to develop against a local checkout, see CONTRIBUTING.md.
@@ -19,6 +20,8 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 
 hex = "0.4"
 sha2 = "0.10"
+# Same version as crypto-core, so there is only one copy in the image.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 zeroize = "1"
 anyhow = "1"
 enumset = "1"

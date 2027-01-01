@@ -7,6 +7,7 @@ rust-version = "1.77"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+corisco-policy = { workspace = true }
 corisco-protocol = { workspace = true }
 # "hw-sha512": software PBKDF2 for BIP39 takes ~25s here and trips the watchdog.
 corisco-crypto-core = { workspace = true, features = ["seed-lock", "hw-sha512", "transfer-crypto"] }

@@ -918,6 +918,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "corisco-policy"
+version = "0.1.4"
+dependencies = [
+ "hex",
+ "k256",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "corisco-protocol"
 version = "0.1.4"
 dependencies = [
@@ -1768,6 +1778,7 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "corisco-crypto-core",
+ "corisco-policy",
  "corisco-protocol",
  "enumset",
  "esp-idf-svc",

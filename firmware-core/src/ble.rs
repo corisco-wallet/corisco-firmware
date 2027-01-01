@@ -525,7 +525,7 @@ pub fn run_deferred(req: DeferredRequest) {
                 responder.send(&err("SubtractSplitAndEncrypt only swaps a leaf key for a random one"));
                 return;
             }
-            if !crate::policy::is_ssp_identity_key(&receiver_public_key) {
+            if !corisco_policy::is_provider_key(&receiver_public_key) {
                 responder.send(&err("SubtractSplitAndEncrypt only encrypts to the Spark service provider"));
                 return;
             }

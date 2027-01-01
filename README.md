@@ -71,6 +71,7 @@ receive/send/sign walkthrough, request by request.
 |---|---|
 | `firmware-core/` | Board-agnostic firmware logic shared across ESP32/ESP-IDF boards: BLE GATT signing protocol, PIN-encrypted seed storage, RNG, Slint platform glue |
 | `esp32-lilygo-t-display-s3-firmware/` | Rust firmware for the LilyGo T-Display-S3: display/touch drivers, on-device confirmation UI, boot sequence -- depends on `firmware-core` |
+| `corisco-policy/` | What the device signs without asking again: reads invoices and transactions, checks them against the approved payment; host-buildable, no ESP deps |
 | `corisco-protocol/` | BLE wire protocol (postcard `Request`/`Response`, UUIDs, `PROTOCOL_VERSION`); host-buildable, no ESP deps |
 | `protocol/` | `vectors.json`: golden wire vectors the mobile app is tested against |
 | `docs/` | Architecture walkthrough and test-wallet notes |

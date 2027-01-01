@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "corisco-policy/**"
       - "corisco-protocol/**"
       - "protocol/**"
       - "scripts/check-protocol-compat.py"
@@ -18,6 +19,7 @@ on:
       - ".github/actions/esp-toolchain/**"
   pull_request:
     paths:
+      - "corisco-policy/**"
       - "corisco-protocol/**"
       - "protocol/**"
       - "scripts/check-protocol-compat.py"
@@ -47,6 +49,8 @@ jobs:
       # here); --target overrides .cargo/config.toml's xtensa default.
       - name: golden vectors are current
         run: cargo +stable test -p corisco-protocol --target x86_64-unknown-linux-gnu
+      - name: payment and claim checks
+        run: cargo +stable test -p corisco-policy --target x86_64-unknown-linux-gnu
       - name: compatible with the latest release
         run: |
           tag=$(git tag --list 'v*' --sort=-v:refname | head -n1)
