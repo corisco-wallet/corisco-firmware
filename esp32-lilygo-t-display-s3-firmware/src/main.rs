@@ -208,9 +208,9 @@ fn main() -> anyhow::Result<()> {
                 options.poll(&ui, &window, display, &mut power_button);
 
                 if power_button.long_pressed() {
-                    // Answer a pending confirmation so the app gets a clean decline, not a timeout.
+                    // Answer a pending confirmation so the app isn't left waiting.
                     if let Some(prompt) = pending.take() {
-                        prompt.confirmation.complete(false);
+                        prompt.confirmation.dismiss();
                     }
                     power::power_off(&ui, &window, display, &power_button);
                 }
@@ -309,7 +309,7 @@ fn show_prompt(ui: &AppWindow, pending: &PendingPrompt, confirmation: ble::Confi
     let prompt = Prompt { confirmation, received: Instant::now(), visible_since: None };
     ui.set_screen(prompt.screen());
     if let Some(replaced) = pending.replace(Some(prompt)) {
-        replaced.confirmation.complete(false);
+        replaced.confirmation.dismiss();
     }
 }
 
@@ -335,7 +335,7 @@ fn close_expired_prompt(ui: &AppWindow, pending: &PendingPrompt) {
         ui.set_screen(HOME_SCREEN);
     }
     if prompt.confirmation.is_live() {
-        prompt.confirmation.time_out();
+        prompt.confirmation.dismiss();
     }
 }
 

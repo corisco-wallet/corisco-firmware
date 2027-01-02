@@ -74,7 +74,8 @@ sent the coins, which is how Lightning payments arrive.
 If the device can't tell who sent a coin, `ClaimLeaf` answers `Error` and the
 app can use `SubtractAndSplitSecretWithProofs` instead. With blind signing off,
 the device then asks **Receive unchecked?**, once per login. Declining refuses
-every unchecked claim until the next login.
+every unchecked claim until the next login. If the prompt closes without an
+answer, the next claim asks again.
 
 ## Sending
 

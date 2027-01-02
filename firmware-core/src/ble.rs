@@ -369,7 +369,7 @@ impl Confirmation {
         }
     }
 
-    /// How long the user has to answer before `time_out` must be called.
+    /// How long the user has to answer before `dismiss` must be called.
     pub fn timeout(&self) -> Option<Duration> {
         match self {
             Self::Login(_) => Some(login::LOGIN_TIMEOUT),
@@ -388,10 +388,11 @@ impl Confirmation {
         }
     }
 
-    /// Called from the UI thread.
-    pub fn time_out(self) {
+    /// The prompt closed without an answer from the user. Called from the UI thread.
+    pub fn dismiss(self) {
         match self {
             Self::Login(req) => complete_login(*req, LoginOutcome::TimedOut),
+            Self::UncheckedClaim(req) => dismiss_unchecked_claim(*req),
             other => other.complete(false),
         }
     }
@@ -492,6 +493,13 @@ fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
         run_deferred(DeferredRequest(claim));
     } else if claim.responder().is_live() {
         claim.responder().send(&err("receiving was not allowed on the device"));
+    }
+}
+
+fn dismiss_unchecked_claim(request: UncheckedClaimRequest) {
+    let UncheckedClaimRequest { claim, signer, session } = request;
+    if signer.unchecked_claims.lock().unwrap().dismiss(session) && claim.responder().is_live() {
+        claim.responder().send(&err("receiving was not confirmed on the device"));
     }
 }
 

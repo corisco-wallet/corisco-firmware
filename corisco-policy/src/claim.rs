@@ -74,6 +74,16 @@ impl<S: Copy + PartialEq> UncheckedClaims<S> {
         self.asked = Some((session, if allowed { Answer::Allowed } else { Answer::Refused }));
         true
     }
+
+    /// The prompt closed without an answer, so the next claim may ask again. Returns `false` like
+    /// `answer`.
+    pub fn dismiss(&mut self, session: S) -> bool {
+        if self.asked != Some((session, Answer::Waiting)) {
+            return false;
+        }
+        self.asked = None;
+        true
+    }
 }
 
 impl<S: Copy + PartialEq> Default for UncheckedClaims<S> {
@@ -176,6 +186,27 @@ mod tests {
         assert!(claims.answer(1, false));
         assert_eq!(claims.request(1), Consent::Refused);
         assert!(!claims.answer(1, true), "an old prompt can't change the answer");
+    }
+
+    #[test]
+    fn a_closed_prompt_is_not_a_refusal() {
+        let mut claims = UncheckedClaims::new();
+        claims.request(1);
+        assert!(!claims.dismiss(2));
+        assert!(claims.dismiss(1));
+        assert!(!claims.answer(1, true), "a closed prompt can't be answered");
+        assert_eq!(claims.request(1), Consent::Ask);
+    }
+
+    #[test]
+    fn closing_a_prompt_keeps_an_answer_already_given() {
+        for (allowed, consent) in [(true, Consent::Allowed), (false, Consent::Refused)] {
+            let mut claims = UncheckedClaims::new();
+            claims.request(1);
+            claims.answer(1, allowed);
+            assert!(!claims.dismiss(1));
+            assert_eq!(claims.request(1), consent);
+        }
     }
 
     #[test]
