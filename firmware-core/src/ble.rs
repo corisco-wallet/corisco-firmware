@@ -216,9 +216,8 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 num_shares,
                 responder,
             };
-            if signer.blind_signing.load(Ordering::Relaxed) {
-                return defer(claim);
-            }
+            // Also with blind signing on: the answer can tell the phone a coin's key, which it would
+            // still have after blind signing is turned off.
             let consent = signer.unchecked_claims.lock().unwrap().request(session);
             match consent {
                 Consent::Allowed => return defer(claim),

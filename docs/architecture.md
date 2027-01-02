@@ -72,9 +72,11 @@ sent the coins, which is how Lightning payments arrive.
    pay the device's own key, so they need no approval.
 
 If the device can't tell who sent a coin, `ClaimLeaf` answers `Error` and the
-app can use `SubtractAndSplitSecretWithProofs` instead. With blind signing off,
-the device then asks **Receive unchecked?**, once per login. Declining refuses
-every unchecked claim until the next login. Without an answer the prompt closes
+app can use `SubtractAndSplitSecretWithProofs` instead. The device then asks
+**Receive unchecked?**, once per login and also with blind signing on. A hacked
+phone could use such a claim to work out the key of a coin you already have, and
+spend it without the device from then on. Declining refuses every unchecked
+claim until the next login. Without an answer the prompt closes
 after 60 seconds, and the next claim asks again.
 
 ## Sending
@@ -119,9 +121,10 @@ with no payment approved, are refused.
 ## Blind signing
 
 Blind signing (Options > Signing) is **on** by default while confirmation
-prompts are in beta, and is stored in NVS. When on, the device signs and claims
-whatever the phone asks for, without prompts or checks. It is only as safe as
-the phone.
+prompts are in beta, and is stored in NVS. When on, the device signs whatever
+transaction the phone sends, without prompts or checks. It is only as safe as
+the phone. Claims are still checked (see [Receiving](#receiving)), so a phone
+can't spend any more once blind signing is turned off.
 
 ## Older apps and firmware
 
@@ -132,7 +135,7 @@ to work. New requests are only ever added, and the old ones keep working.
 |---|---|---|---|
 | Sends the new requests | Has them | No taps | One tap per payment, every signature checked |
 | Sends the new requests | v0.1.6 or older | No taps | One tap per signature, as before |
-| Older | Has the new requests | No taps | One tap per signature, marked "Not checked by this device", and **Receive unchecked?** once per login |
+| Older | Has the new requests | **Receive unchecked?** once per login | One tap per signature, marked "Not checked by this device", and **Receive unchecked?** once per login |
 
 Firmware v0.1.6 and older answers a request it doesn't know with `Error`. The
 app can check `firmware_version` from `GetDeviceInfo`, or fall back when it gets
@@ -160,7 +163,7 @@ Everything except `GetDeviceInfo` also needs an approved login (see [Login](#log
 | `Sign` | Prompts unless the leaf was claimed on this device and the app sent `false` (and never when blind signing is on, the default) |
 | `Commit`, `GetLeafPublicKey`, `GetIdentityPublicKey`, `GetDepositPublicKey` | None (no fund-moving signature) |
 | `SignSchnorrIdentity`, `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
-| `SubtractAndSplitSecretWithProofs` | Prompts once per login (never when blind signing is on) |
+| `SubtractAndSplitSecretWithProofs` | Prompts once per login, also when blind signing is on |
 | `SubtractSplitAndEncrypt`, `DecryptEciesToPublicKey` | None (key plumbing; the signature that follows is gated) |
 | `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |
 | `ConfirmLogin` | Always prompts, unless a login is already waiting or was refused on this connection |
