@@ -125,8 +125,9 @@ the SDK makes in the background, with no payment approved, are refused.
 Blind signing (Options > Signing) is **on** by default while confirmation
 prompts are in beta, and is stored in NVS. When on, the device signs whatever
 transaction the phone sends, without prompts or checks. It is only as safe as
-the phone. Claims are still checked (see [Receiving](#receiving)), so a phone
-can't spend any more once blind signing is turned off.
+the phone. Only claims are still checked, or asked about (see
+[Receiving](#receiving)): with a key from an unchecked claim, a hacked phone
+could keep spending that coin after blind signing is turned off.
 
 ## Older apps and firmware
 
@@ -135,7 +136,7 @@ to work. New requests are only ever added, and the old ones keep working.
 
 | App | Firmware | Blind signing on | Blind signing off |
 |---|---|---|---|
-| Sends the new requests | Has them | No taps | One tap per payment, every signature checked |
+| Sends the new requests | Has them | No taps, except **Receive unchecked?** for coins the provider didn't send | One tap per payment, every signature checked, and the same **Receive unchecked?** |
 | Sends the new requests | v0.1.6 or older | No taps | One tap per signature, as before |
 | Older | Has the new requests | **Receive unchecked?** once per login | One tap per signature, marked "Not checked by this device", and **Receive unchecked?** once per login |
 
@@ -167,7 +168,7 @@ Everything except `GetDeviceInfo` also needs an approved login (see [Login](#log
 | `Commit`, `GetLeafPublicKey`, `GetIdentityPublicKey`, `GetDepositPublicKey` | None (no fund-moving signature) |
 | `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
 | `SignSchnorrIdentity` | Always refused: no app uses it, and the identity key can also take the refund of an unfinished payment |
-| `SubtractAndSplitSecretWithProofs` | Prompts once per login, also when blind signing is on |
+| `SubtractAndSplitSecretWithProofs` | Prompts once per login, also when blind signing is on, and again when that setting changes |
 | `SubtractSplitAndEncrypt` | None: only swaps a coin's key for a random one, and only the provider can read the new key |
 | `DecryptEciesToPublicKey` | None (only answers a public key) |
 | `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |
