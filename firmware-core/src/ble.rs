@@ -210,11 +210,15 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetDeviceInfo => Response::DeviceInfo(signer.device_info.clone()),
         Request::ConfirmLogin => err("ConfirmLogin is answered by the login gate"),
         Request::SubtractAndSplitSecretWithProofs { first, second, threshold, num_shares } => {
+            let Some(claimed_leaf_id) = KeyDerivationRef::claim_leaf_id(&first, &second).map(str::to_owned) else {
+                return Some(err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
+            };
             let session = responder.session;
             let claim = Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
                 first,
                 second,
+                claimed_leaf_id,
                 threshold,
                 num_shares,
                 responder,
@@ -618,6 +622,7 @@ enum Work {
         signer: Arc<Signer>,
         first: KeyDerivationRef,
         second: KeyDerivationRef,
+        claimed_leaf_id: String,
         threshold: u32,
         num_shares: u32,
         responder: ResponseChannel,
@@ -710,11 +715,15 @@ pub fn run_deferred(req: DeferredRequest) {
             };
             responder.send(&response);
         }
-        Work::SubtractAndSplitSecretWithProofs { signer, first, second, threshold, num_shares, responder } => {
-            let Some(claimed_leaf_id) = KeyDerivationRef::claim_leaf_id(&first, &second).map(str::to_owned) else {
-                responder.send(&err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
-                return;
-            };
+        Work::SubtractAndSplitSecretWithProofs {
+            signer,
+            first,
+            second,
+            claimed_leaf_id,
+            threshold,
+            num_shares,
+            responder,
+        } => {
             let response = match split_difference(&signer.roots, &first, &second, threshold, num_shares) {
                 Ok(shares) => {
                     // Nothing reads this while blind signing is on, and it must not outlast it.
