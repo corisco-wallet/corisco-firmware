@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.6...v0.1.7) - 2027-01-02
+
+### Added
+
+- approve a whole payment with one tap ([#37](https://github.com/corisco-wallet/corisco-firmware/pull/37))
+
+### Fixed
+
+- *(firmware)* close three ways around the device's own checks ([#39](https://github.com/corisco-wallet/corisco-firmware/pull/39))
+- *(firmware)* turn on the noise source to create a wallet ([#38](https://github.com/corisco-wallet/corisco-firmware/pull/38))
+
 ## [0.1.6](https://github.com/corisco-wallet/corisco-firmware/compare/v0.1.5...v0.1.6) - 2026-12-31
 
 ### Added
