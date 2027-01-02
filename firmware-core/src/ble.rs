@@ -33,6 +33,9 @@ use crate::pending::{AuthorizedLeaves, PendingStore};
 const DEFAULT_ATT_MTU: u16 = 23;
 const ATT_OVERHEAD: u16 = 3;
 
+/// The app waits for the answer and sends nothing else meanwhile, so a prompt can't stay open.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn uuid(id: u128) -> BleUuid {
     BleUuid::Uuid128(id.to_le_bytes())
 }
@@ -373,7 +376,8 @@ impl Confirmation {
     pub fn timeout(&self) -> Option<Duration> {
         match self {
             Self::Login(_) => Some(login::LOGIN_TIMEOUT),
-            Self::Sign(_) | Self::Payment(_) | Self::UncheckedClaim(_) => None,
+            Self::Payment(_) | Self::UncheckedClaim(_) => Some(PROMPT_TIMEOUT),
+            Self::Sign(_) => None,
         }
     }
 

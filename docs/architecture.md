@@ -74,8 +74,8 @@ sent the coins, which is how Lightning payments arrive.
 If the device can't tell who sent a coin, `ClaimLeaf` answers `Error` and the
 app can use `SubtractAndSplitSecretWithProofs` instead. With blind signing off,
 the device then asks **Receive unchecked?**, once per login. Declining refuses
-every unchecked claim until the next login. If the prompt closes without an
-answer, the next claim asks again.
+every unchecked claim until the next login. Without an answer the prompt closes
+after 60 seconds, and the next claim asks again.
 
 ## Sending
 
@@ -86,7 +86,8 @@ signature against what the user approved.
    may swap for change and, only if the invoice has no amount, the amount.
 2. The device reads the invoice itself and shows the amount, the highest fee,
    the swap limit if there is one, the 12 letters that follow `pp5` in the
-   invoice, and the payee's note.
+   invoice, and the payee's note. Not answering within 60 seconds counts as
+   declining.
 3. After the tap, the app sends each transaction with `SignTx`. The device
    works out the hash to sign, so it knows what it signs.
 
