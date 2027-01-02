@@ -28,6 +28,9 @@ changelog_update = false
 
 [[package]]
 name = "corisco-policy"
+# Not in the v0.1.6 tag, where release-plz would look for it and fail.
+# Remove once v0.1.7 is tagged, or v0.1.8's changelog repeats its commits.
+git_only = false
 git_tag_enable = false
 git_release_enable = false
 changelog_update = false
