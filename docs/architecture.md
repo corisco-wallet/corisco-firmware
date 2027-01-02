@@ -80,10 +80,11 @@ refuses every unchecked claim until the phone reconnects.
 With blind signing off, one tap covers a payment, and the device checks every
 signature against what the user approved.
 
-1. The app sends `ApprovePayment` with the invoice, the highest fee and, only
-   if the invoice has no amount, the amount.
+1. The app sends `ApprovePayment` with the invoice, the highest fee, the most it
+   may swap for change and, only if the invoice has no amount, the amount.
 2. The device reads the invoice itself and shows the amount, the highest fee,
-   the 12 letters that follow `pp5` in the invoice, and the payee's note.
+   the swap limit if there is one, the 12 letters that follow `pp5` in the
+   invoice, and the payee's note.
 3. After the tap, the app sends each transaction with `SignTx`. The device
    works out the hash to sign, so it knows what it signs.
 
@@ -93,8 +94,9 @@ signature against what the user approved.
 - pays the coin's own key on the device (claims);
 - pays the approved invoice. Each coin counts once and in full, and together
   they can't pass the amount plus the highest fee; or
-- swaps coins with the provider while a payment is approved. These use an
-  adaptor signature, which only completes if coins of the same value come back.
+- swaps coins with the provider while a payment is approved, to get coins of the
+  right size. These are counted apart from the payment, also once and in full,
+  and can't pass the swap limit the user saw.
 
 Anything else is refused, as is a transaction that loses more than 955 sats to
 fees. An approval lasts 10 minutes, belongs to one connection and is replaced
@@ -105,8 +107,10 @@ decides who can take the money. The device can't check who signed an invoice, so
 any other part, its ending included, could be copied into a forged one. Compare
 them with the payee's screen, not with the phone.
 
-**Limits:** `SignTx` takes transactions with one input, so it can't sign
-withdrawals to a Bitcoin address. Coin swaps the SDK makes in the background,
+**Limits:** the device can't check that swapped coins come back. Swaps use an
+adaptor signature, but a hacked phone can turn that into an ordinary one and
+give the provider up to the swap limit for nothing. `SignTx` takes transactions
+with one input, so it can't sign withdrawals to a Bitcoin address. Coin swaps the SDK makes in the background,
 with no payment approved, are refused.
 
 ## Blind signing

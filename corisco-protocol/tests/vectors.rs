@@ -82,13 +82,14 @@ fn requests() -> Vec<(String, Request)> {
     // Varint boundary: lengths of 127/128 bytes are 1 vs 2 length bytes.
     v.push(("SignSchnorrIdentity/len127".into(), Request::SignSchnorrIdentity { message: bytes(127, 0) }));
     v.push(("SignSchnorrIdentity/len128".into(), Request::SignSchnorrIdentity { message: bytes(128, 0) }));
-    let approve = |amount_sats, max_fee_sats| Request::ApprovePayment {
+    let approve = |amount_sats, max_fee_sats, max_swap_sats| Request::ApprovePayment {
         invoice: "lnbc2500u1example".into(),
         amount_sats,
         max_fee_sats,
+        max_swap_sats,
     };
-    v.push(("ApprovePayment/invoiceAmount".into(), approve(None, 710)));
-    v.push(("ApprovePayment/chosenAmount".into(), approve(Some(5_000_000_000), 5_000_000_001)));
+    v.push(("ApprovePayment/invoiceAmount".into(), approve(None, 710, 0)));
+    v.push(("ApprovePayment/chosenAmount".into(), approve(Some(5_000_000_000), 5_000_000_001, 5_000_000_002)));
     let prevout = |sats, seed| PrevOutWire { sats, script: bytes(34, seed) };
     let sign_tx = |prevouts, adaptor_public_key| Request::SignTx {
         commitment_id: 70_000,

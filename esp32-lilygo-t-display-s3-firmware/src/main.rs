@@ -299,6 +299,8 @@ fn show_prompt(ui: &AppWindow, pending: &PendingPrompt, confirmation: ble::Confi
             ui.set_payment_amount_long(amount.len() > LONGEST_LARGE_AMOUNT);
             ui.set_payment_amount(amount.into());
             ui.set_payment_max_fee(group_thousands(req.payment.max_fee_sats).into());
+            let swap = req.payment.max_swap_sats;
+            ui.set_payment_max_swap(if swap > 0 { group_thousands(swap) } else { String::new() }.into());
             ui.set_payment_note(displayable(&req.payment.description).into());
             ui.set_payment_code(group_by_four(&req.payment.payment_code).into());
         }

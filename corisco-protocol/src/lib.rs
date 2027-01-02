@@ -101,6 +101,8 @@ pub enum Request {
         /// Only for an invoice without an amount.
         amount_sats: Option<u64>,
         max_fee_sats: u64,
+        /// The most the payment may swap with the provider to get coins of the right size.
+        max_swap_sats: u64,
     },
     /// `Sign` with the whole transaction instead of its hash, so the device can check it. Never
     /// prompts: answers `Error` if the transaction neither stays in the wallet nor was approved.

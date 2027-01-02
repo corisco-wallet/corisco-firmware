@@ -1608,24 +1608,26 @@
       }
     },
     {
-      "hex": "0c116c6e62633235303075316578616d706c6500c605",
+      "hex": "0c116c6e62633235303075316578616d706c6500c60500",
       "name": "ApprovePayment/invoiceAmount",
       "value": {
         "ApprovePayment": {
           "amount_sats": null,
           "invoice": "lnbc2500u1example",
-          "max_fee_sats": 710
+          "max_fee_sats": 710,
+          "max_swap_sats": 0
         }
       }
     },
     {
-      "hex": "0c116c6e62633235303075316578616d706c650180e497d01281e497d012",
+      "hex": "0c116c6e62633235303075316578616d706c650180e497d01281e497d01282e497d012",
       "name": "ApprovePayment/chosenAmount",
       "value": {
         "ApprovePayment": {
           "amount_sats": 5000000000,
           "invoice": "lnbc2500u1example",
-          "max_fee_sats": 5000000001
+          "max_fee_sats": 5000000001,
+          "max_swap_sats": 5000000002
         }
       }
     },

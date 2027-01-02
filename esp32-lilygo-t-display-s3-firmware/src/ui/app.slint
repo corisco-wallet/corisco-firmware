@@ -356,6 +356,8 @@ export component AppWindow inherits Window {
     // Two sizes, as an amount must never be cut off and the font is only embedded in fixed sizes.
     in property <bool> payment-amount-long: false;
     in property <string> payment-max-fee: "";
+    // Empty if the payment needs no change.
+    in property <string> payment-max-swap: "";
     in property <string> payment-code: "";
     // Written by the payee, so it must never look like something the device says.
     in property <string> payment-note: "";
@@ -1169,6 +1171,12 @@ export component AppWindow inherits Window {
                 text: "Fee up to " + root.payment-max-fee + " sats";
                 color: Theme.text-primary;
                 font-size: 14px;
+                horizontal-alignment: center;
+            }
+            if root.payment-max-swap != "": Text {
+                text: "Swaps up to " + root.payment-max-swap + " sats for change";
+                color: Theme.text-primary;
+                font-size: 12px;
                 horizontal-alignment: center;
             }
             Text {

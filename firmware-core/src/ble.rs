@@ -237,12 +237,13 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 responder,
             })
         }
-        Request::ApprovePayment { invoice, amount_sats, max_fee_sats } => {
+        Request::ApprovePayment { invoice, amount_sats, max_fee_sats, max_swap_sats } => {
             return defer(Work::ApprovePayment {
                 signer: signer.clone(),
                 invoice,
                 amount_sats,
                 max_fee_sats,
+                max_swap_sats,
                 responder,
             })
         }
@@ -629,6 +630,7 @@ enum Work {
         invoice: String,
         amount_sats: Option<u64>,
         max_fee_sats: u64,
+        max_swap_sats: u64,
         responder: ResponseChannel,
     },
     SignTx(Box<SignTxRequest>),
@@ -726,9 +728,9 @@ pub fn run_deferred(req: DeferredRequest) {
             responder.send(&response);
         }
         Work::AutoSign { req } => complete_sign(req, true),
-        Work::ApprovePayment { signer, invoice, amount_sats, max_fee_sats, responder } => {
+        Work::ApprovePayment { signer, invoice, amount_sats, max_fee_sats, max_swap_sats, responder } => {
             let identity_key = signer.roots.identity.public_key_compressed();
-            let payment = match PaymentRequest::new(&invoice, amount_sats, max_fee_sats, &identity_key) {
+            let payment = match PaymentRequest::new(&invoice, amount_sats, max_fee_sats, max_swap_sats, &identity_key) {
                 Ok(payment) => payment,
                 Err(e) => {
                     responder.send(&err(format!("can't read the invoice: {e:?}")));

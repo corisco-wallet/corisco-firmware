@@ -1,6 +1,7 @@
 //! Checks the payment rules against transactions recorded from `@buildonspark/spark-sdk` 0.9.0
 //! (throwaway keys, fake servers), and against what a hacked phone could send instead.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use corisco_policy::{Approval, InvoiceError, PaymentRequest, PrevOut, Refused, Spend, Transaction, APPROVAL_TTL};
@@ -49,10 +50,21 @@ fn recorded(name: &str) -> Vec<Recorded> {
 }
 
 fn payment(invoice: &str) -> PaymentRequest {
+    payment_with_swaps(invoice, swapped_sats())
+}
+
+fn payment_with_swaps(invoice: &str, max_swap_sats: u64) -> PaymentRequest {
     let recording = recording();
     let identity_key = bytes(&recording["identity_key"]).try_into().unwrap();
     let max_fee_sats = recording["max_fee_sats"].as_u64().unwrap();
-    PaymentRequest::new(recording[invoice].as_str().unwrap(), None, max_fee_sats, &identity_key).unwrap()
+    let invoice = recording[invoice].as_str().unwrap();
+    PaymentRequest::new(invoice, None, max_fee_sats, max_swap_sats, &identity_key).unwrap()
+}
+
+/// What the recorded payment with change gave the provider.
+fn swapped_sats() -> u64 {
+    let swaps = recorded("with_change").into_iter().filter(|spend| spend.has_adaptor);
+    swaps.map(|spend| (spend.leaf_id, spend.prevout.sats)).collect::<BTreeMap<_, _>>().values().sum()
 }
 
 fn approved() -> Option<Approval> {
@@ -127,12 +139,12 @@ fn shows_what_the_invoice_says() {
 fn an_amount_is_only_taken_from_the_phone_if_the_invoice_has_none() {
     let recording = recording();
     let invoice = recording["invoice"].as_str().unwrap();
-    assert_eq!(PaymentRequest::new(invoice, Some(1), 0, &[2; 33]).unwrap().sats, 250_000);
+    assert_eq!(PaymentRequest::new(invoice, Some(1), 0, 0, &[2; 33]).unwrap().sats, 250_000);
 
     let without_amount = recording["any_amount_invoice"].as_str().unwrap();
-    assert_eq!(PaymentRequest::new(without_amount, Some(7), 0, &[2; 33]).unwrap().sats, 7);
+    assert_eq!(PaymentRequest::new(without_amount, Some(7), 0, 0, &[2; 33]).unwrap().sats, 7);
     for missing in [None, Some(0)] {
-        assert_eq!(PaymentRequest::new(without_amount, missing, 0, &[2; 33]), Err(InvoiceError::Amount));
+        assert_eq!(PaymentRequest::new(without_amount, missing, 0, 0, &[2; 33]), Err(InvoiceError::Amount));
     }
 }
 
@@ -149,9 +161,12 @@ fn more_than_all_bitcoin_is_refused() {
     let recording = recording();
     let invoice = recording["invoice"].as_str().unwrap();
     let most = 2_100_000_000_000_000 - payment("invoice").sats;
-    assert!(PaymentRequest::new(invoice, None, most, &[2; 33]).is_ok());
+    assert!(PaymentRequest::new(invoice, None, most, 2_100_000_000_000_000, &[2; 33]).is_ok());
     for too_much in [most + 1, u64::MAX] {
-        assert_eq!(PaymentRequest::new(invoice, None, too_much, &[2; 33]), Err(InvoiceError::Amount));
+        assert_eq!(PaymentRequest::new(invoice, None, too_much, 0, &[2; 33]), Err(InvoiceError::Amount));
+    }
+    for too_much in [2_100_000_000_000_001, u64::MAX] {
+        assert_eq!(PaymentRequest::new(invoice, None, 0, too_much, &[2; 33]), Err(InvoiceError::Amount));
     }
 }
 
@@ -207,7 +222,7 @@ fn the_limit_is_exact() {
     let approve = |max_fee_sats| {
         let identity_key = bytes(&recording["identity_key"]).try_into().unwrap();
         let invoice = recording["invoice"].as_str().unwrap();
-        Some(PaymentRequest::new(invoice, None, max_fee_sats, &identity_key).unwrap().approve(Instant::now()))
+        Some(PaymentRequest::new(invoice, None, max_fee_sats, 0, &identity_key).unwrap().approve(Instant::now()))
     };
     let fee = coin.prevout.sats - 250_000;
     assert!(coin.check(&mut approve(fee)).is_ok());
@@ -229,6 +244,40 @@ fn spending_more_coins_than_approved_is_refused() {
     made_to_look_small.prevout.sats = 1;
     assert!(made_to_look_small.check(&mut approval).is_ok());
     assert_eq!(another_coin.check(&mut approval), Err(Refused::OverLimit), "a lie must not free up the limit");
+}
+
+#[test]
+fn the_swap_limit_is_exact() {
+    let swap = recorded("with_change").remove(0);
+    let approve = |max_swap_sats| Some(payment_with_swaps("invoice", max_swap_sats).approve(Instant::now()));
+    assert!(swap.has_adaptor);
+    assert!(swap.check(&mut approve(swap.prevout.sats)).is_ok());
+    for too_little in [swap.prevout.sats - 1, 0] {
+        assert_eq!(swap.check(&mut approve(too_little)), Err(Refused::OverLimit));
+    }
+}
+
+#[test]
+fn swapping_more_coins_than_approved_is_refused() {
+    let mut approval = approved();
+    let swaps: Vec<_> = recorded("with_change").into_iter().filter(|spend| spend.has_adaptor).collect();
+    for swap in swaps.iter().chain(&swaps) {
+        assert!(swap.check(&mut approval).is_ok(), "the same coin counts once");
+    }
+    let mut another_coin = swaps[0].clone();
+    another_coin.leaf_id = "019765d1-ad06-79ed-b30e-0afc064cabcd".into();
+    assert_eq!(another_coin.check(&mut approval), Err(Refused::OverLimit));
+}
+
+#[test]
+fn a_swap_leaves_the_payment_limit_alone() {
+    let mut approval = Some(payment_with_swaps("invoice", u64::from(u32::MAX)).approve(Instant::now()));
+    for spend in recorded("with_change") {
+        assert!(spend.check(&mut approval).is_ok());
+    }
+    let mut another_coin = recorded("exact_coin").remove(0);
+    another_coin.leaf_id = "019765d1-ad06-79ed-b30e-0afc064cabcd".into();
+    assert_eq!(another_coin.check(&mut approval), Err(Refused::OverLimit));
 }
 
 #[test]
