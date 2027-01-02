@@ -49,10 +49,6 @@ fn main() -> anyhow::Result<()> {
 
     info!("esp32-lilygo-t-display-s3-firmware: boot ok, bringing up the display...");
 
-    let mut battery = battery::Battery::new(peripherals.adc1, peripherals.pins.gpio4)
-        .inspect_err(|e| log::error!("battery: ADC init failed, hiding indicator: {e:?}"))
-        .ok();
-
     let display = match display::Display::new() {
         Ok(disp) => Some(disp),
         Err(e) => {
@@ -124,6 +120,11 @@ fn main() -> anyhow::Result<()> {
     };
     let identity_pubkey = roots.identity.public_key_compressed();
     info!("identity pubkey: {}", hex::encode(identity_pubkey));
+
+    // Only after onboarding: creating a wallet uses the ADC as a noise source (see `firmware_core::rng`).
+    let mut battery = battery::Battery::new(peripherals.adc1, peripherals.pins.gpio4)
+        .inspect_err(|e| log::error!("battery: ADC init failed, hiding indicator: {e:?}"))
+        .ok();
 
     info!(
         "heap before BLE spawn: free={} largest_free_block={}",

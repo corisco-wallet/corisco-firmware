@@ -14,7 +14,9 @@ specific to its own hardware.
 - **`storage.rs`** -- PIN-encrypted seed storage on ESP-IDF's NVS, plus the
   PIN-attempt/lockout counter.
 - **`rng.rs`** -- hardware TRNG entropy (`esp_fill_random`), for anything
-  that ends up protecting real key material.
+  that ends up protecting real key material. Recovery words are made with the
+  chip's noise source on, so a board sets up its ADC and Bluetooth after
+  onboarding.
 - **`platform.rs`** -- the Slint-to-hardware glue: an `EspPlatform` plus
   `render_frame`/`dispatch_touch` helpers that drive Slint's software
   renderer against *any* board's display/touch, via the traits below.
