@@ -6,7 +6,7 @@ use std::time::Duration;
 
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Identifies one connection. Unlike BLE connection handles, never reused.
+/// Identifies one login on one connection. Unlike BLE connection handles, never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionId(u64);
 
@@ -67,6 +67,8 @@ impl LoginGate {
     }
 
     /// Decides what happens to a request; requests not named here need an approved login.
+    ///
+    /// A prompt starts a new session, so read [`LoginGate::session`] after this, not before.
     pub fn check(&mut self, conn_handle: u16, request: &Request) -> Access {
         if self.connection != Some(conn_handle) {
             return reject("connection is not active");
@@ -78,6 +80,8 @@ impl LoginGate {
             (_, State::Refused(outcome)) => Access::Reject(refusal(outcome)),
             // Logging in again always asks again: the link can outlive the app's own session.
             (Request::ConfirmLogin, State::Locked | State::Approved) | (_, State::Locked) => {
+                // Nothing allowed under the previous login may carry over.
+                self.session += 1;
                 self.last_prompt += 1;
                 let prompt = PromptId(self.last_prompt);
                 self.state = State::Waiting(prompt);
@@ -254,6 +258,22 @@ mod tests {
         assert!(!gate.resolve(first, LoginOutcome::Approved));
         gate.resolve(second, LoginOutcome::Declined);
         assert_rejected_with_error(gate.check(CONN, &Request::Commit));
+    }
+
+    #[test]
+    fn logging_in_again_starts_a_new_session() {
+        let mut gate = connected();
+        let first = prompt(&mut gate, &Request::ConfirmLogin);
+        let session = gate.session();
+        gate.resolve(first, LoginOutcome::Approved);
+        for request in wallet_requests() {
+            gate.check(CONN, &request);
+            assert!(gate.is_current(session), "a login covers every request that follows it");
+        }
+
+        prompt(&mut gate, &Request::ConfirmLogin);
+        assert!(!gate.is_current(session), "already while the prompt is open");
+        assert!(gate.is_current(gate.session()));
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub enum Request {
     /// the login either way, see [`login`].
     ConfirmLogin,
     /// Asks the user to approve one Lightning payment, which the device reads from the invoice
-    /// itself. The approval covers every `SignTx` the payment needs on this connection.
+    /// itself. The approval covers every `SignTx` the payment needs until the next login.
     ApprovePayment {
         invoice: String,
         /// Only for an invoice without an amount.

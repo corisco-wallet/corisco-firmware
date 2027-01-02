@@ -100,12 +100,18 @@ fn err(message: impl std::fmt::Display) -> Response {
 
 /// Every decoded request goes through here: nothing reaches `handle_request` before the login gate.
 /// Never waits for the user, since it runs on the NimBLE host task.
-fn admit_request(signer: &Arc<Signer>, responder: ResponseChannel, request: Request) -> Option<Response> {
-    let access = signer.login.lock().unwrap().check(responder.conn_handle, &request);
+fn admit_request(signer: &Arc<Signer>, responder: &mut ResponseChannel, request: Request) -> Option<Response> {
+    let access = {
+        let mut login = signer.login.lock().unwrap();
+        let access = login.check(responder.conn_handle, &request);
+        responder.session = login.session();
+        access
+    };
     match access {
-        Access::Allow => handle_request(signer, responder, request),
+        Access::Allow => handle_request(signer, responder.clone(), request),
         Access::Reject(response) => Some(response),
         Access::Prompt(prompt) => {
+            let responder = responder.clone();
             let login = Box::new(LoginConfirmationRequest { prompt, request, signer: signer.clone(), responder });
             if signer.confirm_tx.send(Confirmation::Login(login)).is_err() {
                 return Some(err("no confirmation receiver (UI thread gone?)"));
@@ -325,7 +331,7 @@ struct ResponseChannel {
     indicate_cv: Arc<Condvar>,
     conn_handle: u16,
     login: Arc<Mutex<LoginGate>>,
-    /// Connection handles get reused, so this is what ties an answer to its own connection.
+    /// Connection handles get reused, so this is what ties an answer to its own login.
     session: SessionId,
 }
 
@@ -353,7 +359,7 @@ pub enum Confirmation {
 }
 
 impl Confirmation {
-    /// `false` once the connection that asked is gone; the prompt must then be dropped unanswered.
+    /// `false` once the login that asked has ended; the prompt must then be dropped unanswered.
     pub fn is_live(&self) -> bool {
         match self {
             Self::Login(req) => req.responder.is_live(),
@@ -470,7 +476,7 @@ fn complete_payment(request: PaymentConfirmationRequest, accept: bool) {
     responder.send(&Response::PaymentApproval { approved: accept });
 }
 
-/// A claim the device can't check, held until the user decides for this connection.
+/// A claim the device can't check, held until the user decides for this login.
 pub struct UncheckedClaimRequest {
     claim: Work,
     signer: Arc<Signer>,
@@ -656,7 +662,7 @@ impl Work {
 }
 
 /// Runs deferred work on the main thread, whose stack is sized for curve math. Work left over from
-/// an earlier connection is dropped: its login doesn't cover the current one.
+/// an earlier login is dropped: the current one doesn't cover it.
 pub fn run_deferred(req: DeferredRequest) {
     if !req.0.responder().is_live() {
         return;
@@ -894,7 +900,7 @@ fn on_request_frame(
 
     let Some(msg) = complete_message else { return };
 
-    let responder = ResponseChannel {
+    let mut responder = ResponseChannel {
         response_characteristic: response_characteristic.clone(),
         indicate_state: indicate_state.clone(),
         indicate_cv: indicate_cv.clone(),
@@ -904,7 +910,7 @@ fn on_request_frame(
     };
 
     let response = match postcard::from_bytes::<Request>(&msg) {
-        Ok(req) => admit_request(signer, responder.clone(), req),
+        Ok(req) => admit_request(signer, &mut responder, req),
         Err(e) => Some(err(format!("bad request framing/encoding: {e:?}"))),
     };
 

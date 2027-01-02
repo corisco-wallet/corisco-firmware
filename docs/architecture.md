@@ -38,19 +38,20 @@ approved login. The device enforces this, so an app can't skip it. Blind
 signing doesn't affect it, and there's no setting to turn it off. The rules
 are in `corisco-protocol/src/login.rs`.
 
-- The app sends `ConfirmLogin` each time the user selects a wallet. This
-  revokes any earlier approval, because the phone can keep the BLE link open
-  after the app disconnects. The answer is `LoginResult`.
+- The app sends `ConfirmLogin` each time the user selects a wallet. This starts a
+  new session, because the phone can keep the BLE link open after the app
+  disconnects. The answer is `LoginResult`.
 - Apps that predate `ConfirmLogin` still work: their first wallet request
   triggers the prompt and is held until the user answers. If refused, it
   gets an `Error`.
-- One approval covers the rest of the connection. Rejecting, or not
+- One approval covers the rest of the session. Rejecting, or not
   answering within 60 seconds, refuses everything without asking again until
   the phone reconnects.
-- Disconnecting ends the session and closes any login or payment prompt.
-  Prompts and replies belong to a session, not a BLE connection handle,
-  because handles are reused. A late answer can't approve a new connection,
-  and leftover work is dropped.
+- Disconnecting or logging in again ends the session: open prompts close, and
+  an approved payment or an allowed unchecked claim no longer counts. Prompts
+  and replies belong to a session, not a BLE connection handle, because handles
+  are reused. A late answer can't approve a new session, and leftover work is
+  dropped.
 
 **Limits:** the device can't tell which app on the phone is asking. Apps can
 share a BLE link, so another app on the phone could use an approved one. The
@@ -72,8 +73,8 @@ sent the coins, which is how Lightning payments arrive.
 
 If the device can't tell who sent a coin, `ClaimLeaf` answers `Error` and the
 app can use `SubtractAndSplitSecretWithProofs` instead. With blind signing off,
-the device then asks **Receive unchecked?**, once per connection. Declining
-refuses every unchecked claim until the phone reconnects.
+the device then asks **Receive unchecked?**, once per login. Declining refuses
+every unchecked claim until the next login.
 
 ## Sending
 
@@ -99,8 +100,8 @@ signature against what the user approved.
   and can't pass the swap limit the user saw.
 
 Anything else is refused, as is a transaction that loses more than 955 sats to
-fees. An approval lasts 10 minutes, belongs to one connection and is replaced
-by the next one. The rules are in `corisco-policy/src/payment.rs`.
+fees. An approval lasts 10 minutes, belongs to one login and is replaced by the
+next one. The rules are in `corisco-policy/src/payment.rs`.
 
 **Comparing the invoice:** the letters after `pp5` are the payment hash, which
 decides who can take the money. The device can't check who signed an invoice, so
@@ -129,7 +130,7 @@ to work. New requests are only ever added, and the old ones keep working.
 |---|---|---|---|
 | Sends the new requests | Has them | No taps | One tap per payment, every signature checked |
 | Sends the new requests | v0.1.6 or older | No taps | One tap per signature, as before |
-| Older | Has the new requests | No taps | One tap per signature, marked "Not checked by this device", and **Receive unchecked?** once per connection |
+| Older | Has the new requests | No taps | One tap per signature, marked "Not checked by this device", and **Receive unchecked?** once per login |
 
 Firmware v0.1.6 and older answers a request it doesn't know with `Error`. The
 app can check `firmware_version` from `GetDeviceInfo`, or fall back when it gets
@@ -157,7 +158,7 @@ Everything except `GetDeviceInfo` also needs an approved login (see [Login](#log
 | `Sign` | Prompts unless the leaf was claimed on this device and the app sent `false` (and never when blind signing is on, the default) |
 | `Commit`, `GetLeafPublicKey`, `GetIdentityPublicKey`, `GetDepositPublicKey` | None (no fund-moving signature) |
 | `SignSchnorrIdentity`, `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
-| `SubtractAndSplitSecretWithProofs` | Prompts once per connection (never when blind signing is on) |
+| `SubtractAndSplitSecretWithProofs` | Prompts once per login (never when blind signing is on) |
 | `SubtractSplitAndEncrypt`, `DecryptEciesToPublicKey` | None (key plumbing; the signature that follows is gated) |
 | `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |
 | `ConfirmLogin` | Always prompts, unless a login is already waiting or was refused on this connection |
