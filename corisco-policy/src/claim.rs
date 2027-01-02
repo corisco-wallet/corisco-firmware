@@ -180,6 +180,17 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_ends_when_blind_signing_changes() {
+        let (blind, checked) = ((1, true), (1, false));
+        let mut claims = UncheckedClaims::new();
+        claims.request(blind);
+        assert!(claims.answer(blind, true));
+        assert_eq!(claims.request(checked), Consent::Ask);
+        assert!(claims.answer(checked, false));
+        assert_eq!(claims.request(blind), Consent::Ask, "the first answer isn't remembered");
+    }
+
+    #[test]
     fn a_refusal_lasts_for_the_session() {
         let mut claims = UncheckedClaims::new();
         claims.request(1);

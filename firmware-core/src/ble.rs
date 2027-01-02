@@ -213,7 +213,7 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             let Some(claimed_leaf_id) = KeyDerivationRef::claim_leaf_id(&first, &second).map(str::to_owned) else {
                 return Some(err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
             };
-            let session = responder.session;
+            let scope = (responder.session, signer.blind_signing.load(Ordering::Relaxed));
             let claim = Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
                 first,
@@ -225,12 +225,12 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             };
             // Also with blind signing on: the answer can tell the phone a coin's key, which it would
             // still have after blind signing is turned off.
-            let consent = signer.unchecked_claims.lock().unwrap().request(session);
+            let consent = signer.unchecked_claims.lock().unwrap().request(scope);
             match consent {
                 Consent::Allowed => return defer(claim),
                 Consent::Refused => err("receiving was not allowed on the device"),
                 Consent::Ask => {
-                    let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), session });
+                    let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), scope });
                     if signer.confirm_tx.send(Confirmation::UncheckedClaim(claim)).is_err() {
                         return Some(err("no confirmation receiver (UI thread gone?)"));
                     }
@@ -315,7 +315,7 @@ struct Signer {
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
     claimed_leaves: Mutex<ClaimedLeaves<SessionId>>,
-    unchecked_claims: Mutex<UncheckedClaims<SessionId>>,
+    unchecked_claims: Mutex<UncheckedClaims<ConsentScope>>,
     /// The payment the user approved, and the session it was approved in.
     approval: Mutex<Option<(SessionId, Approval)>>,
     login: Arc<Mutex<LoginGate>>,
@@ -487,16 +487,19 @@ fn complete_payment(request: PaymentConfirmationRequest, accept: bool) {
     responder.send(&Response::PaymentApproval { approved: accept });
 }
 
-/// A claim the device can't check, held until the user decides for this login.
+/// What an answer about unchecked claims covers: one login, while blind signing stays on or off.
+type ConsentScope = (SessionId, bool);
+
+/// A claim the device can't check, held until the user decides.
 pub struct UncheckedClaimRequest {
     claim: Work,
     signer: Arc<Signer>,
-    session: SessionId,
+    scope: ConsentScope,
 }
 
 fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
-    let UncheckedClaimRequest { claim, signer, session } = request;
-    if !signer.unchecked_claims.lock().unwrap().answer(session, accept) {
+    let UncheckedClaimRequest { claim, signer, scope } = request;
+    if !signer.unchecked_claims.lock().unwrap().answer(scope, accept) {
         return;
     }
     if accept {
@@ -507,8 +510,8 @@ fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
 }
 
 fn dismiss_unchecked_claim(request: UncheckedClaimRequest) {
-    let UncheckedClaimRequest { claim, signer, session } = request;
-    if signer.unchecked_claims.lock().unwrap().dismiss(session) && claim.responder().is_live() {
+    let UncheckedClaimRequest { claim, signer, scope } = request;
+    if signer.unchecked_claims.lock().unwrap().dismiss(scope) && claim.responder().is_live() {
         claim.responder().send(&err("receiving was not confirmed on the device"));
     }
 }

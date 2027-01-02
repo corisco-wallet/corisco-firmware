@@ -76,8 +76,9 @@ app can use `SubtractAndSplitSecretWithProofs` instead. The device then asks
 **Receive unchecked?**, once per login and also with blind signing on. A hacked
 phone could use such a claim to work out the key of a coin you already have, and
 spend it without the device from then on. Declining refuses every unchecked
-claim until the next login. Without an answer the prompt closes after 60
-seconds, and the next claim asks again.
+claim. Either answer lasts until the next login, or until blind signing is
+turned on or off. Without an answer the prompt closes after 60 seconds, and the
+next claim asks again.
 
 ## Sending
 
