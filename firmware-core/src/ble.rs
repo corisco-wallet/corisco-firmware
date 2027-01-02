@@ -21,14 +21,14 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
-use corisco_policy::{Approval, Consent, PaymentRequest, PrevOut, Spend, Transaction, UncheckedClaims};
+use corisco_policy::{Approval, ClaimedLeaves, Consent, PaymentRequest, PrevOut, Spend, Transaction, UncheckedClaims};
 use corisco_protocol::login::{self, Access, LoginGate, PromptId, SessionId};
 pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
 use corisco_protocol::{
     KeyDerivationRef, LoginOutcome, PrevOutWire, Request, Response, ShareWire, StatechainCommitment,
 };
 
-use crate::pending::{AuthorizedLeaves, PendingStore};
+use crate::pending::PendingStore;
 
 const DEFAULT_ATT_MTU: u16 = 23;
 const ATT_OVERHEAD: u16 = 3;
@@ -187,8 +187,12 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             });
             // Default deny: only a leaf this device saw being claimed may skip the prompt, and the
             // phone's flag can only add one. On-device blind signing mode overrides both.
-            let claim_authorized = signer.claimed_leaves.lock().unwrap().is_authorized(&confirm_req.leaf_id);
-            let needs_prompt = requires_confirmation || !claim_authorized;
+            let claimed = signer.claimed_leaves.lock().unwrap().contains(
+                confirm_req.responder.session,
+                &confirm_req.leaf_id,
+                Instant::now(),
+            );
+            let needs_prompt = requires_confirmation || !claimed;
             if needs_prompt && !signer.blind_signing.load(Ordering::Relaxed) {
                 if signer.confirm_tx.send(Confirmation::Sign(confirm_req)).is_err() {
                     return Some(err("no confirmation receiver (UI thread gone?)"));
@@ -307,7 +311,7 @@ struct Signer {
     roots: SparkKeyRoots,
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
-    claimed_leaves: Mutex<AuthorizedLeaves>,
+    claimed_leaves: Mutex<ClaimedLeaves<SessionId>>,
     unchecked_claims: Mutex<UncheckedClaims<SessionId>>,
     /// The payment the user approved, and the session it was approved in.
     approval: Mutex<Option<(SessionId, Approval)>>,
@@ -724,7 +728,11 @@ pub fn run_deferred(req: DeferredRequest) {
             };
             let response = match split_difference(&signer.roots, &first, &second, threshold, num_shares) {
                 Ok(shares) => {
-                    signer.claimed_leaves.lock().unwrap().authorize(claimed_leaf_id);
+                    // Nothing reads this while blind signing is on, and it must not outlast it.
+                    if !signer.blind_signing.load(Ordering::Relaxed) {
+                        let mut claimed_leaves = signer.claimed_leaves.lock().unwrap();
+                        claimed_leaves.add(responder.session, claimed_leaf_id, Instant::now());
+                    }
                     Response::Shares { shares }
                 }
                 Err(e) => err(e),
@@ -965,7 +973,7 @@ pub fn run(
         roots,
         pending_commitments: Mutex::new(PendingStore::new()),
         next_commitment_id: AtomicU32::new(0),
-        claimed_leaves: Mutex::new(AuthorizedLeaves::default()),
+        claimed_leaves: Mutex::new(ClaimedLeaves::new()),
         unchecked_claims: Mutex::new(UncheckedClaims::new()),
         approval: Mutex::new(None),
         login: Arc::new(Mutex::new(LoginGate::new())),

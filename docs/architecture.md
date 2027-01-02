@@ -147,7 +147,8 @@ destination it shows come from the phone, so the device can't check them:
 
 - The app marks spends with `requires_confirmation: true`, and each one prompts.
 - It can't skip a prompt by sending `false`: the device also has to have seen
-  that coin being claimed through `SubtractAndSplitSecretWithProofs`.
+  that coin being claimed through `SubtractAndSplitSecretWithProofs`, after the
+  latest login, in the last 10 minutes and with blind signing off.
 
 On decline the device returns an error and signs nothing.
 
