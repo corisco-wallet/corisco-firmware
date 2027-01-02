@@ -21,20 +21,22 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
-use corisco_policy::{Approval, Consent, PaymentRequest, PrevOut, Spend, Transaction, UncheckedClaims};
+use corisco_policy::{Approval, ClaimedLeaves, Consent, PaymentRequest, PrevOut, Spend, Transaction, UncheckedClaims};
 use corisco_protocol::login::{self, Access, LoginGate, PromptId, SessionId};
 pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
 use corisco_protocol::{
     KeyDerivationRef, LoginOutcome, PrevOutWire, Request, Response, ShareWire, StatechainCommitment,
 };
 
-use crate::pending::{AuthorizedLeaves, PendingStore};
+use crate::pending::PendingStore;
 
 const DEFAULT_ATT_MTU: u16 = 23;
 const ATT_OVERHEAD: u16 = 3;
 
 /// The app waits for the answer and sends nothing else meanwhile, so a prompt can't stay open.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+
+const CLAIM_MISSED: &str = "receiving was not confirmed on the device, try again in a few minutes";
 
 fn uuid(id: u128) -> BleUuid {
     BleUuid::Uuid128(id.to_le_bytes())
@@ -139,9 +141,8 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetLeafPublicKey { leaf_id } => {
             return defer(Work::GetLeafPublicKey { signer: signer.clone(), leaf_id, responder })
         }
-        Request::SignSchnorrIdentity { message } => {
-            return defer(Work::SignSchnorrIdentity { signer: signer.clone(), message, responder })
-        }
+        // No app uses it, and a signature over unknown bytes could take a payment's refund.
+        Request::SignSchnorrIdentity { .. } => err("SignSchnorrIdentity is not supported"),
         Request::SignEcdsaIdentity { message, compact } => {
             return defer(Work::SignEcdsaIdentity { signer: signer.clone(), message, compact, responder })
         }
@@ -187,8 +188,12 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             });
             // Default deny: only a leaf this device saw being claimed may skip the prompt, and the
             // phone's flag can only add one. On-device blind signing mode overrides both.
-            let claim_authorized = signer.claimed_leaves.lock().unwrap().is_authorized(&confirm_req.leaf_id);
-            let needs_prompt = requires_confirmation || !claim_authorized;
+            let claimed = signer.claimed_leaves.lock().unwrap().contains(
+                confirm_req.responder.session,
+                &confirm_req.leaf_id,
+                Instant::now(),
+            );
+            let needs_prompt = requires_confirmation || !claimed;
             if needs_prompt && !signer.blind_signing.load(Ordering::Relaxed) {
                 if signer.confirm_tx.send(Confirmation::Sign(confirm_req)).is_err() {
                     return Some(err("no confirmation receiver (UI thread gone?)"));
@@ -207,24 +212,28 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetDeviceInfo => Response::DeviceInfo(signer.device_info.clone()),
         Request::ConfirmLogin => err("ConfirmLogin is answered by the login gate"),
         Request::SubtractAndSplitSecretWithProofs { first, second, threshold, num_shares } => {
-            let session = responder.session;
+            let Some(claimed_leaf_id) = KeyDerivationRef::claim_leaf_id(&first, &second).map(str::to_owned) else {
+                return Some(err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
+            };
+            let scope = (responder.session, signer.blind_signing.load(Ordering::Relaxed));
             let claim = Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
                 first,
                 second,
+                claimed_leaf_id,
                 threshold,
                 num_shares,
                 responder,
             };
-            if signer.blind_signing.load(Ordering::Relaxed) {
-                return defer(claim);
-            }
-            let consent = signer.unchecked_claims.lock().unwrap().request(session);
+            // Also with blind signing on: the answer can tell the phone a coin's key, which it would
+            // still have after blind signing is turned off.
+            let consent = signer.unchecked_claims.lock().unwrap().request(scope, Instant::now());
             match consent {
                 Consent::Allowed => return defer(claim),
                 Consent::Refused => err("receiving was not allowed on the device"),
+                Consent::Missed => err(CLAIM_MISSED),
                 Consent::Ask => {
-                    let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), session });
+                    let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), scope });
                     if signer.confirm_tx.send(Confirmation::UncheckedClaim(claim)).is_err() {
                         return Some(err("no confirmation receiver (UI thread gone?)"));
                     }
@@ -308,8 +317,8 @@ struct Signer {
     roots: SparkKeyRoots,
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
-    claimed_leaves: Mutex<AuthorizedLeaves>,
-    unchecked_claims: Mutex<UncheckedClaims<SessionId>>,
+    claimed_leaves: Mutex<ClaimedLeaves<SessionId>>,
+    unchecked_claims: Mutex<UncheckedClaims<ConsentScope>>,
     /// The payment the user approved, and the session it was approved in.
     approval: Mutex<Option<(SessionId, Approval)>>,
     login: Arc<Mutex<LoginGate>>,
@@ -481,16 +490,19 @@ fn complete_payment(request: PaymentConfirmationRequest, accept: bool) {
     responder.send(&Response::PaymentApproval { approved: accept });
 }
 
-/// A claim the device can't check, held until the user decides for this login.
+/// What an answer about unchecked claims covers: one login, while blind signing stays on or off.
+type ConsentScope = (SessionId, bool);
+
+/// A claim the device can't check, held until the user decides.
 pub struct UncheckedClaimRequest {
     claim: Work,
     signer: Arc<Signer>,
-    session: SessionId,
+    scope: ConsentScope,
 }
 
 fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
-    let UncheckedClaimRequest { claim, signer, session } = request;
-    if !signer.unchecked_claims.lock().unwrap().answer(session, accept) {
+    let UncheckedClaimRequest { claim, signer, scope } = request;
+    if !signer.unchecked_claims.lock().unwrap().answer(scope, accept) {
         return;
     }
     if accept {
@@ -501,9 +513,9 @@ fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
 }
 
 fn dismiss_unchecked_claim(request: UncheckedClaimRequest) {
-    let UncheckedClaimRequest { claim, signer, session } = request;
-    if signer.unchecked_claims.lock().unwrap().dismiss(session) && claim.responder().is_live() {
-        claim.responder().send(&err("receiving was not confirmed on the device"));
+    let UncheckedClaimRequest { claim, signer, scope } = request;
+    if signer.unchecked_claims.lock().unwrap().dismiss(scope, Instant::now()) && claim.responder().is_live() {
+        claim.responder().send(&err(CLAIM_MISSED));
     }
 }
 
@@ -606,11 +618,6 @@ enum Work {
         leaf_id: String,
         responder: ResponseChannel,
     },
-    SignSchnorrIdentity {
-        signer: Arc<Signer>,
-        message: Vec<u8>,
-        responder: ResponseChannel,
-    },
     SignEcdsaIdentity {
         signer: Arc<Signer>,
         message: Vec<u8>,
@@ -621,6 +628,7 @@ enum Work {
         signer: Arc<Signer>,
         first: KeyDerivationRef,
         second: KeyDerivationRef,
+        claimed_leaf_id: String,
         threshold: u32,
         num_shares: u32,
         responder: ResponseChannel,
@@ -660,7 +668,6 @@ impl Work {
         match self {
             Self::Commit { responder, .. }
             | Self::GetLeafPublicKey { responder, .. }
-            | Self::SignSchnorrIdentity { responder, .. }
             | Self::SignEcdsaIdentity { responder, .. }
             | Self::SubtractAndSplitSecretWithProofs { responder, .. }
             | Self::DecryptEciesToPublicKey { responder, .. }
@@ -701,10 +708,6 @@ pub fn run_deferred(req: DeferredRequest) {
             };
             responder.send(&response);
         }
-        Work::SignSchnorrIdentity { signer, message, responder } => {
-            let sig = corisco_crypto_core::sign_schnorr(&signer.roots.identity.private_key, &message);
-            responder.send(&Response::Signature { signature: sig.to_bytes().to_vec() });
-        }
         Work::SignEcdsaIdentity { signer, message, compact, responder } => {
             // DER unless `compact`: the SDK's auth flow omits `compact`, and spark_authn rejects
             // compact signatures.
@@ -718,14 +721,22 @@ pub fn run_deferred(req: DeferredRequest) {
             };
             responder.send(&response);
         }
-        Work::SubtractAndSplitSecretWithProofs { signer, first, second, threshold, num_shares, responder } => {
-            let Some(claimed_leaf_id) = KeyDerivationRef::claim_leaf_id(&first, &second).map(str::to_owned) else {
-                responder.send(&err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
-                return;
-            };
+        Work::SubtractAndSplitSecretWithProofs {
+            signer,
+            first,
+            second,
+            claimed_leaf_id,
+            threshold,
+            num_shares,
+            responder,
+        } => {
             let response = match split_difference(&signer.roots, &first, &second, threshold, num_shares) {
                 Ok(shares) => {
-                    signer.claimed_leaves.lock().unwrap().authorize(claimed_leaf_id);
+                    // Nothing reads this while blind signing is on, and it must not outlast it.
+                    if !signer.blind_signing.load(Ordering::Relaxed) {
+                        let mut claimed_leaves = signer.claimed_leaves.lock().unwrap();
+                        claimed_leaves.add(responder.session, claimed_leaf_id, Instant::now());
+                    }
                     Response::Shares { shares }
                 }
                 Err(e) => err(e),
@@ -966,7 +977,7 @@ pub fn run(
         roots,
         pending_commitments: Mutex::new(PendingStore::new()),
         next_commitment_id: AtomicU32::new(0),
-        claimed_leaves: Mutex::new(AuthorizedLeaves::default()),
+        claimed_leaves: Mutex::new(ClaimedLeaves::new()),
         unchecked_claims: Mutex::new(UncheckedClaims::new()),
         approval: Mutex::new(None),
         login: Arc::new(Mutex::new(LoginGate::new())),
