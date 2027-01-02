@@ -76,8 +76,8 @@ app can use `SubtractAndSplitSecretWithProofs` instead. The device then asks
 **Receive unchecked?**, once per login and also with blind signing on. A hacked
 phone could use such a claim to work out the key of a coin you already have, and
 spend it without the device from then on. Declining refuses every unchecked
-claim until the next login. Without an answer the prompt closes
-after 60 seconds, and the next claim asks again.
+claim until the next login. Without an answer the prompt closes after 60
+seconds, and the next claim asks again.
 
 ## Sending
 
@@ -115,8 +115,8 @@ them with the payee's screen, not with the phone.
 **Limits:** the device can't check that swapped coins come back. Swaps use an
 adaptor signature, but a hacked phone can turn that into an ordinary one and
 give the provider up to the swap limit for nothing. `SignTx` takes transactions
-with one input, so it can't sign withdrawals to a Bitcoin address. Coin swaps the SDK makes in the background,
-with no payment approved, are refused.
+with one input, so it can't sign withdrawals to a Bitcoin address. Coin swaps
+the SDK makes in the background, with no payment approved, are refused.
 
 ## Blind signing
 
@@ -166,7 +166,8 @@ Everything except `GetDeviceInfo` also needs an approved login (see [Login](#log
 | `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
 | `SignSchnorrIdentity` | Always refused: no app uses it, and the identity key can also take the refund of an unfinished payment |
 | `SubtractAndSplitSecretWithProofs` | Prompts once per login, also when blind signing is on |
-| `SubtractSplitAndEncrypt`, `DecryptEciesToPublicKey` | None (key plumbing; the signature that follows is gated) |
+| `SubtractSplitAndEncrypt` | None: only swaps a coin's key for a random one, and only the provider can read the new key |
+| `DecryptEciesToPublicKey` | None (only answers a public key) |
 | `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |
 | `ConfirmLogin` | Always prompts, unless a login is already waiting or was refused on this connection |
 
