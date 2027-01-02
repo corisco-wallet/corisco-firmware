@@ -18,10 +18,16 @@ git_release_name = "Firmware v{{ version }}"
 [[package]]
 name = "esp32-lilygo-t-display-s3-firmware"
 # Commits touching these crates belong in the firmware's changelog.
-changelog_include = ["firmware-core", "corisco-protocol"]
+changelog_include = ["firmware-core", "corisco-policy", "corisco-protocol"]
 
 [[package]]
 name = "firmware-core"
+git_tag_enable = false
+git_release_enable = false
+changelog_update = false
+
+[[package]]
+name = "corisco-policy"
 git_tag_enable = false
 git_release_enable = false
 changelog_update = false

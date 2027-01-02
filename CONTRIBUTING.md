@@ -8,8 +8,8 @@ A protocol change is released from this repo first; the app then follows
 
 ## Building
 
-`corisco-protocol`, `firmware-core` and `esp32-lilygo-t-display-s3-firmware`
-are members of one Cargo workspace rooted at the repo root -- see
+`corisco-policy`, `corisco-protocol`, `firmware-core` and
+`esp32-lilygo-t-display-s3-firmware` are members of one Cargo workspace rooted at the repo root -- see
 [`esp32-lilygo-t-display-s3-firmware/README.md`](esp32-lilygo-t-display-s3-firmware/README.md)
 for the Xtensa toolchain setup, then `cargo build --release` from the
 repo root.
@@ -58,6 +58,10 @@ UPDATE_VECTORS=1 cargo test -p corisco-protocol --target x86_64-unknown-linux-gn
 and commit the regenerated file. CI also compares it with the latest
 release's vectors: appending is fine, but changing or removing an existing
 case fails unless `PROTOCOL_VERSION` is bumped (use a `feat!:` commit).
+Released apps refuse a device with a newer `PROTOCOL_VERSION`, so bumping it
+locks out everyone who hasn't updated. Users update the app and the device at
+different times: a new request needs a fallback in the app for devices that
+answer `Error`, and the device has to keep answering the old requests.
 
 ## Releases
 
@@ -84,7 +88,9 @@ tags trigger CI.
 ## Changes that get extra scrutiny
 
 This is a key-custody device. Changes to `ble.rs`'s confirmation-gating
-logic (`requires_confirmation`, the `Sign` request path), anything in
+logic (`requires_confirmation`, the `Sign` and `SignTx` request paths),
+anything in `corisco-policy`, which decides what gets signed without another
+tap (`cargo test -p corisco-policy --target x86_64-unknown-linux-gnu`),
 `ble-hardware-signer.ts`'s `withSpendContext`/`withoutSpendConfirmation`,
 or PIN/seed storage (`firmware-core/src/storage.rs`, `seed_lock.rs` in
 crypto-core) get more careful review than a typical PR. If you think

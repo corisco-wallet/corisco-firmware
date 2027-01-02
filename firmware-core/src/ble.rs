@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use corisco_crypto_core::frost::{NonceCommitment, SigningCommitments, SigningNonces};
 use corisco_crypto_core::SparkKeyRoots;
@@ -21,14 +21,20 @@ use esp32_nimble::{enums::*, BLEAdvertisementData, BLECharacteristic, BLEDevice,
 use frost_secp256k1_tr::Identifier;
 use log::info;
 
+use corisco_policy::{Approval, Consent, PaymentRequest, PrevOut, Spend, Transaction, UncheckedClaims};
 use corisco_protocol::login::{self, Access, LoginGate, PromptId, SessionId};
 pub use corisco_protocol::{DeviceInfo, REQUEST_CHARACTERISTIC_UUID, RESPONSE_CHARACTERISTIC_UUID, SERVICE_UUID};
-use corisco_protocol::{KeyDerivationRef, LoginOutcome, Request, Response, ShareWire};
+use corisco_protocol::{
+    KeyDerivationRef, LoginOutcome, PrevOutWire, Request, Response, ShareWire, StatechainCommitment,
+};
 
 use crate::pending::{AuthorizedLeaves, PendingStore};
 
 const DEFAULT_ATT_MTU: u16 = 23;
 const ATT_OVERHEAD: u16 = 3;
+
+/// The app waits for the answer and sends nothing else meanwhile, so a prompt can't stay open.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn uuid(id: u128) -> BleUuid {
     BleUuid::Uuid128(id.to_le_bytes())
@@ -59,18 +65,56 @@ fn share_wire(vs: corisco_crypto_core::vss::VerifiableSecretShare) -> ShareWire 
     }
 }
 
+/// Splits `first - second` between Spark's operators. Check where `first` comes from, or ask the
+/// user, before calling this.
+fn split_difference(
+    roots: &SparkKeyRoots,
+    first: &KeyDerivationRef,
+    second: &KeyDerivationRef,
+    threshold: u32,
+    num_shares: u32,
+) -> Result<Vec<ShareWire>, String> {
+    let difference = corisco_crypto_core::subtract_private_keys(
+        &resolve_private_key(roots, first)?,
+        &resolve_private_key(roots, second)?,
+    );
+    let shares =
+        corisco_crypto_core::vss::split_secret_with_proofs(&difference, threshold as usize, num_shares as usize)?;
+    Ok(shares.into_iter().map(share_wire).collect())
+}
+
+fn parse_commitments(
+    commitments: Vec<StatechainCommitment>,
+) -> Result<BTreeMap<Identifier, SigningCommitments>, String> {
+    commitments
+        .into_iter()
+        .map(|commitment| {
+            let id = Identifier::deserialize(&commitment.identifier).map_err(|e| format!("{e:?}"))?;
+            let hiding = NonceCommitment::deserialize(&commitment.hiding).map_err(|e| format!("{e:?}"))?;
+            let binding = NonceCommitment::deserialize(&commitment.binding).map_err(|e| format!("{e:?}"))?;
+            Ok((id, SigningCommitments::new(hiding, binding)))
+        })
+        .collect()
+}
+
 fn err(message: impl std::fmt::Display) -> Response {
     Response::Error { message: message.to_string() }
 }
 
 /// Every decoded request goes through here: nothing reaches `handle_request` before the login gate.
 /// Never waits for the user, since it runs on the NimBLE host task.
-fn admit_request(signer: &Arc<Signer>, responder: ResponseChannel, request: Request) -> Option<Response> {
-    let access = signer.login.lock().unwrap().check(responder.conn_handle, &request);
+fn admit_request(signer: &Arc<Signer>, responder: &mut ResponseChannel, request: Request) -> Option<Response> {
+    let access = {
+        let mut login = signer.login.lock().unwrap();
+        let access = login.check(responder.conn_handle, &request);
+        responder.session = login.session();
+        access
+    };
     match access {
-        Access::Allow => handle_request(signer, responder, request),
+        Access::Allow => handle_request(signer, responder.clone(), request),
         Access::Reject(response) => Some(response),
         Access::Prompt(prompt) => {
+            let responder = responder.clone();
             let login = Box::new(LoginConfirmationRequest { prompt, request, signer: signer.clone(), responder });
             if signer.confirm_tx.send(Confirmation::Login(login)).is_err() {
                 return Some(err("no confirmation receiver (UI thread gone?)"));
@@ -121,22 +165,10 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 Err(e) => return Some(err(format!("{e:?}"))),
             };
 
-            let mut statechain_commitment_map: BTreeMap<Identifier, SigningCommitments> = BTreeMap::new();
-            for sc in statechain_commitments {
-                let id = match Identifier::deserialize(&sc.identifier) {
-                    Ok(id) => id,
-                    Err(e) => return Some(err(format!("{e:?}"))),
-                };
-                let hiding = match NonceCommitment::deserialize(&sc.hiding) {
-                    Ok(h) => h,
-                    Err(e) => return Some(err(format!("{e:?}"))),
-                };
-                let binding = match NonceCommitment::deserialize(&sc.binding) {
-                    Ok(b) => b,
-                    Err(e) => return Some(err(format!("{e:?}"))),
-                };
-                statechain_commitment_map.insert(id, SigningCommitments::new(hiding, binding));
-            }
+            let statechain_commitments = match parse_commitments(statechain_commitments) {
+                Ok(commitments) => commitments,
+                Err(e) => return Some(err(e)),
+            };
 
             // Boxed: mpsc allocates ~31 slots per block, and by value this struct makes that a
             // ~20KB allocation on a chip short of contiguous internal RAM.
@@ -146,7 +178,7 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 leaf_key,
                 nonce,
                 self_commitment,
-                statechain_commitments: statechain_commitment_map,
+                statechain_commitments,
                 verifying_key,
                 adaptor_public_key,
                 amount_sats,
@@ -175,14 +207,30 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetDeviceInfo => Response::DeviceInfo(signer.device_info.clone()),
         Request::ConfirmLogin => err("ConfirmLogin is answered by the login gate"),
         Request::SubtractAndSplitSecretWithProofs { first, second, threshold, num_shares } => {
-            return defer(Work::SubtractAndSplitSecretWithProofs {
+            let session = responder.session;
+            let claim = Work::SubtractAndSplitSecretWithProofs {
                 signer: signer.clone(),
                 first,
                 second,
                 threshold,
                 num_shares,
                 responder,
-            })
+            };
+            if signer.blind_signing.load(Ordering::Relaxed) {
+                return defer(claim);
+            }
+            let consent = signer.unchecked_claims.lock().unwrap().request(session);
+            match consent {
+                Consent::Allowed => return defer(claim),
+                Consent::Refused => err("receiving was not allowed on the device"),
+                Consent::Ask => {
+                    let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), session });
+                    if signer.confirm_tx.send(Confirmation::UncheckedClaim(claim)).is_err() {
+                        return Some(err("no confirmation receiver (UI thread gone?)"));
+                    }
+                    return None;
+                }
+            }
         }
         Request::DecryptEciesToPublicKey { ciphertext } => {
             return defer(Work::DecryptEciesToPublicKey { signer: signer.clone(), ciphertext, responder })
@@ -197,6 +245,49 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
                 num_shares,
                 responder,
             })
+        }
+        Request::ApprovePayment { invoice, amount_sats, max_fee_sats, max_swap_sats } => {
+            return defer(Work::ApprovePayment {
+                signer: signer.clone(),
+                invoice,
+                amount_sats,
+                max_fee_sats,
+                max_swap_sats,
+                responder,
+            })
+        }
+        Request::SignTx {
+            commitment_id,
+            leaf_id,
+            transaction,
+            prevouts,
+            statechain_commitments,
+            verifying_key,
+            adaptor_public_key,
+        } => {
+            return defer(Work::SignTx(Box::new(SignTxRequest {
+                signer: signer.clone(),
+                commitment_id,
+                leaf_id,
+                transaction,
+                prevouts,
+                statechain_commitments,
+                verifying_key,
+                adaptor_public_key,
+                responder,
+            })))
+        }
+        Request::ClaimLeaf { leaf_id, transfer_id, ciphertext, sender_signature, threshold, num_shares } => {
+            return defer(Work::ClaimLeaf(Box::new(ClaimLeafRequest {
+                signer: signer.clone(),
+                leaf_id,
+                transfer_id,
+                ciphertext,
+                sender_signature,
+                threshold,
+                num_shares,
+                responder,
+            })))
         }
     })
 }
@@ -218,6 +309,9 @@ struct Signer {
     pending_commitments: Mutex<PendingStore<(SigningNonces, SigningCommitments)>>,
     next_commitment_id: AtomicU32,
     claimed_leaves: Mutex<AuthorizedLeaves>,
+    unchecked_claims: Mutex<UncheckedClaims<SessionId>>,
+    /// The payment the user approved, and the session it was approved in.
+    approval: Mutex<Option<(SessionId, Approval)>>,
     login: Arc<Mutex<LoginGate>>,
     confirm_tx: mpsc::Sender<Confirmation>,
     work_tx: mpsc::Sender<DeferredRequest>,
@@ -240,7 +334,7 @@ struct ResponseChannel {
     indicate_cv: Arc<Condvar>,
     conn_handle: u16,
     login: Arc<Mutex<LoginGate>>,
-    /// Connection handles get reused, so this is what ties an answer to its own connection.
+    /// Connection handles get reused, so this is what ties an answer to its own login.
     session: SessionId,
 }
 
@@ -260,22 +354,29 @@ impl ResponseChannel {
 /// Something the user has to accept or decline on the device.
 pub enum Confirmation {
     Login(Box<LoginConfirmationRequest>),
+    /// One signature from an app older than `SignTx`, whose details the device can't check.
     Sign(Box<SignConfirmationRequest>),
+    Payment(Box<PaymentConfirmationRequest>),
+    /// Receiving with an app older than `ClaimLeaf`, or from someone other than the provider.
+    UncheckedClaim(Box<UncheckedClaimRequest>),
 }
 
 impl Confirmation {
-    /// `false` once the connection that asked is gone; the prompt must then be dropped unanswered.
+    /// `false` once the login that asked has ended; the prompt must then be dropped unanswered.
     pub fn is_live(&self) -> bool {
         match self {
             Self::Login(req) => req.responder.is_live(),
             Self::Sign(req) => req.responder.is_live(),
+            Self::Payment(req) => req.responder.is_live(),
+            Self::UncheckedClaim(req) => req.claim.responder().is_live(),
         }
     }
 
-    /// How long the user has to answer before `time_out` must be called.
+    /// How long the user has to answer before `dismiss` must be called.
     pub fn timeout(&self) -> Option<Duration> {
         match self {
             Self::Login(_) => Some(login::LOGIN_TIMEOUT),
+            Self::Payment(_) | Self::UncheckedClaim(_) => Some(PROMPT_TIMEOUT),
             Self::Sign(_) => None,
         }
     }
@@ -286,14 +387,17 @@ impl Confirmation {
             Self::Login(req) if accept => complete_login(*req, LoginOutcome::Approved),
             Self::Login(req) => complete_login(*req, LoginOutcome::Declined),
             Self::Sign(req) => complete_sign(req, accept),
+            Self::Payment(req) => complete_payment(*req, accept),
+            Self::UncheckedClaim(req) => complete_unchecked_claim(*req, accept),
         }
     }
 
-    /// Called from the UI thread.
-    pub fn time_out(self) {
+    /// The prompt closed without an answer from the user. Called from the UI thread.
+    pub fn dismiss(self) {
         match self {
             Self::Login(req) => complete_login(*req, LoginOutcome::TimedOut),
-            Self::Sign(req) => complete_sign(req, false),
+            Self::UncheckedClaim(req) => dismiss_unchecked_claim(*req),
+            other => other.complete(false),
         }
     }
 }
@@ -361,6 +465,134 @@ fn complete_sign(req: Box<SignConfirmationRequest>, accept: bool) {
     req.responder.send(&response);
 }
 
+/// A payment waiting for the one tap that covers all its signatures.
+pub struct PaymentConfirmationRequest {
+    pub payment: PaymentRequest,
+    signer: Arc<Signer>,
+    responder: ResponseChannel,
+}
+
+fn complete_payment(request: PaymentConfirmationRequest, accept: bool) {
+    let PaymentConfirmationRequest { payment, signer, responder } = request;
+    if !responder.is_live() {
+        return;
+    }
+    *signer.approval.lock().unwrap() = accept.then(|| (responder.session, payment.approve(Instant::now())));
+    responder.send(&Response::PaymentApproval { approved: accept });
+}
+
+/// A claim the device can't check, held until the user decides for this login.
+pub struct UncheckedClaimRequest {
+    claim: Work,
+    signer: Arc<Signer>,
+    session: SessionId,
+}
+
+fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
+    let UncheckedClaimRequest { claim, signer, session } = request;
+    if !signer.unchecked_claims.lock().unwrap().answer(session, accept) {
+        return;
+    }
+    if accept {
+        run_deferred(DeferredRequest(claim));
+    } else if claim.responder().is_live() {
+        claim.responder().send(&err("receiving was not allowed on the device"));
+    }
+}
+
+fn dismiss_unchecked_claim(request: UncheckedClaimRequest) {
+    let UncheckedClaimRequest { claim, signer, session } = request;
+    if signer.unchecked_claims.lock().unwrap().dismiss(session) && claim.responder().is_live() {
+        claim.responder().send(&err("receiving was not confirmed on the device"));
+    }
+}
+
+struct SignTxRequest {
+    signer: Arc<Signer>,
+    commitment_id: u32,
+    leaf_id: String,
+    transaction: Vec<u8>,
+    prevouts: Vec<PrevOutWire>,
+    statechain_commitments: Vec<StatechainCommitment>,
+    verifying_key: Vec<u8>,
+    adaptor_public_key: Option<Vec<u8>>,
+    responder: ResponseChannel,
+}
+
+impl SignTxRequest {
+    fn sign(self) -> Result<Response, String> {
+        // Taken first, so a refused request still uses up its nonce.
+        let pending = self.signer.pending_commitments.lock().unwrap().take(self.commitment_id);
+        let (nonce, self_commitment) =
+            pending.ok_or_else(|| format!("unknown or already-used commitment_id: {}", self.commitment_id))?;
+        let message = self.message_to_sign()?;
+        let leaf_key = self.signer.roots.derive_leaf_key(&self.leaf_id).map_err(|e| format!("{e:?}"))?;
+        let signature_share = corisco_crypto_core::frost::frost_sign(
+            &message,
+            &leaf_key,
+            &nonce,
+            self_commitment,
+            parse_commitments(self.statechain_commitments)?,
+            &self.verifying_key,
+            self.adaptor_public_key.as_deref(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        Ok(Response::Sign { signature_share })
+    }
+
+    fn message_to_sign(&self) -> Result<[u8; 32], String> {
+        let transaction = Transaction::parse(&self.transaction).ok_or("transaction can't be read")?;
+        let prevouts: Vec<PrevOut> =
+            self.prevouts.iter().map(|p| PrevOut { sats: p.sats, script: p.script.clone() }).collect();
+        if self.signer.blind_signing.load(Ordering::Relaxed) {
+            return transaction.sighash(&prevouts).ok_or_else(|| "transaction doesn't match its prevouts".into());
+        }
+        let spend = Spend {
+            leaf_id: &self.leaf_id,
+            transaction: &transaction,
+            prevouts: &prevouts,
+            has_adaptor: self.adaptor_public_key.is_some(),
+        };
+        let mut approval = self.signer.approval.lock().unwrap();
+        let approval = approval.as_mut().filter(|(session, _)| *session == self.responder.session);
+        spend
+            .check(
+                || self.signer.roots.derive_leaf_public_key(&self.leaf_id).ok(),
+                approval.map(|(_, approval)| approval),
+                Instant::now(),
+            )
+            .map_err(|refused| format!("not signed: {refused}"))
+    }
+}
+
+struct ClaimLeafRequest {
+    signer: Arc<Signer>,
+    leaf_id: String,
+    transfer_id: String,
+    ciphertext: Vec<u8>,
+    sender_signature: Vec<u8>,
+    threshold: u32,
+    num_shares: u32,
+    responder: ResponseChannel,
+}
+
+impl ClaimLeafRequest {
+    fn claim(self) -> Result<Response, String> {
+        let Self { signer, leaf_id, transfer_id, ciphertext, sender_signature, threshold, num_shares, .. } = self;
+        if !corisco_policy::is_sent_by_provider(&leaf_id, &transfer_id, &ciphertext, &sender_signature) {
+            return Err("the sender is not the Spark service provider".into());
+        }
+        let shares = split_difference(
+            &signer.roots,
+            &KeyDerivationRef::Ecies { ciphertext },
+            &KeyDerivationRef::Leaf { leaf_id },
+            threshold,
+            num_shares,
+        )?;
+        Ok(Response::Shares { shares })
+    }
+}
+
 /// Work moved off the NimBLE host task's stack (see `handle_request`).
 pub struct DeferredRequest(Work);
 
@@ -411,6 +643,16 @@ enum Work {
         num_shares: u32,
         responder: ResponseChannel,
     },
+    ApprovePayment {
+        signer: Arc<Signer>,
+        invoice: String,
+        amount_sats: Option<u64>,
+        max_fee_sats: u64,
+        max_swap_sats: u64,
+        responder: ResponseChannel,
+    },
+    SignTx(Box<SignTxRequest>),
+    ClaimLeaf(Box<ClaimLeafRequest>),
 }
 
 impl Work {
@@ -422,14 +664,17 @@ impl Work {
             | Self::SignEcdsaIdentity { responder, .. }
             | Self::SubtractAndSplitSecretWithProofs { responder, .. }
             | Self::DecryptEciesToPublicKey { responder, .. }
-            | Self::SubtractSplitAndEncrypt { responder, .. } => responder,
+            | Self::SubtractSplitAndEncrypt { responder, .. }
+            | Self::ApprovePayment { responder, .. } => responder,
             Self::AutoSign { req } => &req.responder,
+            Self::SignTx(req) => &req.responder,
+            Self::ClaimLeaf(req) => &req.responder,
         }
     }
 }
 
 /// Runs deferred work on the main thread, whose stack is sized for curve math. Work left over from
-/// an earlier connection is dropped: its login doesn't cover the current one.
+/// an earlier login is dropped: the current one doesn't cover it.
 pub fn run_deferred(req: DeferredRequest) {
     if !req.0.responder().is_live() {
         return;
@@ -478,24 +723,13 @@ pub fn run_deferred(req: DeferredRequest) {
                 responder.send(&err("SubtractAndSplitSecretWithProofs only tweaks an incoming key onto a leaf"));
                 return;
             };
-            let response =
-                match (resolve_private_key(&signer.roots, &first), resolve_private_key(&signer.roots, &second)) {
-                    (Ok(a), Ok(b)) => {
-                        let diff = corisco_crypto_core::subtract_private_keys(&a, &b);
-                        match corisco_crypto_core::vss::split_secret_with_proofs(
-                            &diff,
-                            threshold as usize,
-                            num_shares as usize,
-                        ) {
-                            Ok(shares) => {
-                                signer.claimed_leaves.lock().unwrap().authorize(claimed_leaf_id);
-                                Response::Shares { shares: shares.into_iter().map(share_wire).collect() }
-                            }
-                            Err(e) => err(e),
-                        }
-                    }
-                    (Err(e), _) | (_, Err(e)) => err(e),
-                };
+            let response = match split_difference(&signer.roots, &first, &second, threshold, num_shares) {
+                Ok(shares) => {
+                    signer.claimed_leaves.lock().unwrap().authorize(claimed_leaf_id);
+                    Response::Shares { shares }
+                }
+                Err(e) => err(e),
+            };
             responder.send(&response);
         }
         Work::DecryptEciesToPublicKey { signer, ciphertext, responder } => {
@@ -512,6 +746,33 @@ pub fn run_deferred(req: DeferredRequest) {
             responder.send(&response);
         }
         Work::AutoSign { req } => complete_sign(req, true),
+        Work::ApprovePayment { signer, invoice, amount_sats, max_fee_sats, max_swap_sats, responder } => {
+            let identity_key = signer.roots.identity.public_key_compressed();
+            let payment = match PaymentRequest::new(&invoice, amount_sats, max_fee_sats, max_swap_sats, &identity_key) {
+                Ok(payment) => payment,
+                Err(e) => {
+                    responder.send(&err(format!("can't read the invoice: {e:?}")));
+                    return;
+                }
+            };
+            if signer.blind_signing.load(Ordering::Relaxed) {
+                responder.send(&Response::PaymentApproval { approved: true });
+                return;
+            }
+            let confirm_tx = signer.confirm_tx.clone();
+            let request = Box::new(PaymentConfirmationRequest { payment, signer, responder });
+            if confirm_tx.send(Confirmation::Payment(request)).is_err() {
+                log::error!("ble: no confirmation receiver (UI thread gone?)");
+            }
+        }
+        Work::SignTx(request) => {
+            let responder = request.responder.clone();
+            responder.send(&request.sign().unwrap_or_else(err));
+        }
+        Work::ClaimLeaf(request) => {
+            let responder = request.responder.clone();
+            responder.send(&request.claim().unwrap_or_else(err));
+        }
         Work::SubtractSplitAndEncrypt {
             signer,
             first,
@@ -525,7 +786,7 @@ pub fn run_deferred(req: DeferredRequest) {
                 responder.send(&err("SubtractSplitAndEncrypt only swaps a leaf key for a random one"));
                 return;
             }
-            if !crate::policy::is_ssp_identity_key(&receiver_public_key) {
+            if !corisco_policy::is_provider_key(&receiver_public_key) {
                 responder.send(&err("SubtractSplitAndEncrypt only encrypts to the Spark service provider"));
                 return;
             }
@@ -651,7 +912,7 @@ fn on_request_frame(
 
     let Some(msg) = complete_message else { return };
 
-    let responder = ResponseChannel {
+    let mut responder = ResponseChannel {
         response_characteristic: response_characteristic.clone(),
         indicate_state: indicate_state.clone(),
         indicate_cv: indicate_cv.clone(),
@@ -661,7 +922,7 @@ fn on_request_frame(
     };
 
     let response = match postcard::from_bytes::<Request>(&msg) {
-        Ok(req) => admit_request(signer, responder.clone(), req),
+        Ok(req) => admit_request(signer, &mut responder, req),
         Err(e) => Some(err(format!("bad request framing/encoding: {e:?}"))),
     };
 
@@ -706,6 +967,8 @@ pub fn run(
         pending_commitments: Mutex::new(PendingStore::new()),
         next_commitment_id: AtomicU32::new(0),
         claimed_leaves: Mutex::new(AuthorizedLeaves::default()),
+        unchecked_claims: Mutex::new(UncheckedClaims::new()),
+        approval: Mutex::new(None),
         login: Arc::new(Mutex::new(LoginGate::new())),
         confirm_tx,
         work_tx,

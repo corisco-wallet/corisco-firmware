@@ -23,6 +23,13 @@ pub struct StatechainCommitment {
     pub binding: Vec<u8>,
 }
 
+/// An output spent by the transaction being signed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrevOutWire {
+    pub sats: u64,
+    pub script: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     /// FROST round 1. Uses the identity key: the commit secret only seeds nonce entropy and isn't
@@ -87,6 +94,42 @@ pub enum Request {
     /// Asks the user to allow this connection, even if it was already allowed. The device enforces
     /// the login either way, see [`login`].
     ConfirmLogin,
+    /// Asks the user to approve one Lightning payment, which the device reads from the invoice
+    /// itself. The approval covers every `SignTx` the payment needs until the next login.
+    ApprovePayment {
+        invoice: String,
+        /// Only for an invoice without an amount.
+        amount_sats: Option<u64>,
+        max_fee_sats: u64,
+        /// The most the payment may swap with the provider to get coins of the right size.
+        max_swap_sats: u64,
+    },
+    /// `Sign` with the whole transaction instead of its hash, so the device can check it. Never
+    /// prompts: answers `Error` if the transaction neither stays in the wallet nor was approved.
+    SignTx {
+        /// id from a prior `Commit` response.
+        commitment_id: u32,
+        leaf_id: String,
+        /// Unsigned, without witness data.
+        transaction: Vec<u8>,
+        /// One per input.
+        prevouts: Vec<PrevOutWire>,
+        statechain_commitments: Vec<StatechainCommitment>,
+        verifying_key: Vec<u8>,
+        adaptor_public_key: Option<Vec<u8>>,
+    },
+    /// `SubtractAndSplitSecretWithProofs` for a coin sent by the Spark service provider. Answers
+    /// `Error` for any other sender; the app then uses the older request, which may prompt.
+    ClaimLeaf {
+        leaf_id: String,
+        transfer_id: String,
+        /// The incoming key, ECIES-encrypted to this wallet.
+        ciphertext: Vec<u8>,
+        /// The sender's signature over the three fields above.
+        sender_signature: Vec<u8>,
+        threshold: u32,
+        num_shares: u32,
+    },
 }
 
 /// Mirrors the SDK's `KeyDerivation` union.
@@ -160,6 +203,10 @@ pub enum Response {
     /// Only ever answers `ConfirmLogin`: older apps can't decode it.
     LoginResult {
         outcome: LoginOutcome,
+    },
+    /// Only ever answers `ApprovePayment`: older apps can't decode it.
+    PaymentApproval {
+        approved: bool,
     },
 }
 

@@ -31,6 +31,9 @@ const MODEL_NAME: &str = "Corisco T-Display-S3";
 /// A tap meant for the previous screen must not answer a prompt or warning that just replaced it.
 const PROMPT_TAP_GUARD: Duration = Duration::from_millis(500);
 
+/// "9,999,999,999": anything longer needs the smaller text to fit the screen.
+const LONGEST_LARGE_AMOUNT: usize = 13;
+
 const HOME_SCREEN: i32 = 3;
 const PAIRING_SCREEN: i32 = 7;
 
@@ -205,9 +208,9 @@ fn main() -> anyhow::Result<()> {
                 options.poll(&ui, &window, display, &mut power_button);
 
                 if power_button.long_pressed() {
-                    // Answer a pending confirmation so the app gets a clean decline, not a timeout.
+                    // Answer a pending confirmation so the app isn't left waiting.
                     if let Some(prompt) = pending.take() {
-                        prompt.confirmation.complete(false);
+                        prompt.confirmation.dismiss();
                     }
                     power::power_off(&ui, &window, display, &power_button);
                 }
@@ -260,6 +263,8 @@ impl Prompt {
         match self.confirmation {
             ble::Confirmation::Sign(_) => 4,
             ble::Confirmation::Login(_) => 14,
+            ble::Confirmation::Payment(_) => 21,
+            ble::Confirmation::UncheckedClaim(_) => 22,
         }
     }
 
@@ -281,17 +286,30 @@ impl Prompt {
 type PendingPrompt = std::cell::RefCell<Option<Prompt>>;
 
 fn show_prompt(ui: &AppWindow, pending: &PendingPrompt, confirmation: ble::Confirmation) {
-    if let ble::Confirmation::Sign(req) = &confirmation {
-        ui.set_sign_leaf_id_short(short_id(&req.leaf_id).into());
-        ui.set_sign_fingerprint(fingerprint(&req.message).into());
-        // Empty means "not supplied"; the UI falls back to leaf id and fingerprint.
-        ui.set_sign_amount_sats(req.amount_sats.map(|a| a.to_string()).unwrap_or_default().into());
-        ui.set_sign_destination(req.destination.clone().unwrap_or_default().into());
+    match &confirmation {
+        ble::Confirmation::Sign(req) => {
+            ui.set_sign_leaf_id_short(short_id(&req.leaf_id).into());
+            ui.set_sign_fingerprint(fingerprint(&req.message).into());
+            // Empty means "not supplied"; the UI falls back to leaf id and fingerprint.
+            ui.set_sign_amount_sats(req.amount_sats.map(|a| a.to_string()).unwrap_or_default().into());
+            ui.set_sign_destination(req.destination.clone().unwrap_or_default().into());
+        }
+        ble::Confirmation::Payment(req) => {
+            let amount = group_thousands(req.payment.sats);
+            ui.set_payment_amount_long(amount.len() > LONGEST_LARGE_AMOUNT);
+            ui.set_payment_amount(amount.into());
+            ui.set_payment_max_fee(group_thousands(req.payment.max_fee_sats).into());
+            let swap = req.payment.max_swap_sats;
+            ui.set_payment_max_swap(if swap > 0 { group_thousands(swap) } else { String::new() }.into());
+            ui.set_payment_note(displayable(&req.payment.description).into());
+            ui.set_payment_code(group_by_four(&req.payment.payment_code).into());
+        }
+        ble::Confirmation::Login(_) | ble::Confirmation::UncheckedClaim(_) => {}
     }
     let prompt = Prompt { confirmation, received: Instant::now(), visible_since: None };
     ui.set_screen(prompt.screen());
     if let Some(replaced) = pending.replace(Some(prompt)) {
-        replaced.confirmation.complete(false);
+        replaced.confirmation.dismiss();
     }
 }
 
@@ -317,15 +335,37 @@ fn close_expired_prompt(ui: &AppWindow, pending: &PendingPrompt) {
         ui.set_screen(HOME_SCREEN);
     }
     if prompt.confirmation.is_live() {
-        prompt.confirmation.time_out();
+        prompt.confirmation.dismiss();
     }
 }
 
 fn show_identity(ui: &AppWindow, pubkey: &[u8; 33]) {
     let hex = hex::encode(pubkey);
     ui.set_identity_pubkey_short(format!("{}...{}", &hex[..8], &hex[hex.len() - 8..]).into());
-    let groups: Vec<&str> = hex.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
-    ui.set_identity_pubkey(groups.join(" ").into());
+    ui.set_identity_pubkey(group_by_four(&hex).into());
+}
+
+fn group_by_four(ascii: &str) -> String {
+    let groups: Vec<&str> = ascii.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    groups.join(" ")
+}
+
+fn group_thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// The payee's text, cut to one line and to letters the embedded font has.
+fn displayable(text: &str) -> String {
+    const MAX_LENGTH: usize = 40;
+    text.chars().take(MAX_LENGTH).map(|c| if c == ' ' || c.is_ascii_graphic() { c } else { '?' }).collect()
 }
 
 fn update_battery(ui: &AppWindow, battery: Option<&mut battery::Battery>) {
