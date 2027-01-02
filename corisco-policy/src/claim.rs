@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
@@ -7,6 +9,10 @@ use crate::provider::PROVIDER_KEYS;
 /// Leaf and transfer ids are UUIDs. The signed bytes have no separators, so a fixed length is what
 /// stops bytes moving from one field to the next.
 const ID_LENGTH: usize = 36;
+
+/// The app sends one claim per coin and the SDK retries each transfer five times, so asking every
+/// time would block the device for many minutes when nobody is there.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(120);
 
 /// True if the Spark service provider signed this transfer of a coin, so the phone can't have made
 /// it up.
@@ -31,7 +37,9 @@ fn is_signed_by(key: &[u8; 33], leaf_id: &str, transfer_id: &str, ciphertext: &[
 pub enum Consent {
     Allowed,
     Refused,
-    /// Ask the user, then call `answer`.
+    /// Nobody answered the last prompt, and it's too soon for another.
+    Missed,
+    /// Ask the user, then call `answer` or `dismiss`.
     Ask,
 }
 
@@ -40,6 +48,7 @@ enum Answer {
     Waiting,
     Allowed,
     Refused,
+    Missed { at: Instant },
 }
 
 /// Claims whose sender the device can't check, which is all an app older than `ClaimLeaf` can
@@ -53,13 +62,12 @@ impl<S: Copy + PartialEq> UncheckedClaims<S> {
         Self { asked: None }
     }
 
-    pub fn request(&mut self, session: S) -> Consent {
-        match self.asked {
-            Some((asked, answer)) if asked == session => match answer {
-                Answer::Allowed => Consent::Allowed,
-                Answer::Refused | Answer::Waiting => Consent::Refused,
-            },
-            _ => {
+    pub fn request(&mut self, session: S, now: Instant) -> Consent {
+        match self.asked.filter(|(asked, _)| *asked == session).map(|(_, answer)| answer) {
+            Some(Answer::Allowed) => Consent::Allowed,
+            Some(Answer::Refused | Answer::Waiting) => Consent::Refused,
+            Some(Answer::Missed { at }) if now.duration_since(at) < ASK_AGAIN_AFTER => Consent::Missed,
+            Some(Answer::Missed { .. }) | None => {
                 self.asked = Some((session, Answer::Waiting));
                 Consent::Ask
             }
@@ -75,13 +83,13 @@ impl<S: Copy + PartialEq> UncheckedClaims<S> {
         true
     }
 
-    /// The prompt closed without an answer, so the next claim may ask again. Returns `false` like
-    /// `answer`.
-    pub fn dismiss(&mut self, session: S) -> bool {
+    /// The prompt closed without an answer, so a claim may ask again after a while. Returns `false`
+    /// like `answer`.
+    pub fn dismiss(&mut self, session: S, now: Instant) -> bool {
         if self.asked != Some((session, Answer::Waiting)) {
             return false;
         }
-        self.asked = None;
+        self.asked = Some((session, Answer::Missed { at: now }));
         true
     }
 }
@@ -171,61 +179,81 @@ mod tests {
 
     #[test]
     fn consent_is_asked_once_per_session() {
+        let now = Instant::now();
         let mut claims = UncheckedClaims::new();
-        assert_eq!(claims.request(1), Consent::Ask);
-        assert_eq!(claims.request(1), Consent::Refused, "no second prompt while one is open");
+        assert_eq!(claims.request(1, now), Consent::Ask);
+        assert_eq!(claims.request(1, now), Consent::Refused, "no second prompt while one is open");
         assert!(claims.answer(1, true));
-        assert_eq!(claims.request(1), Consent::Allowed);
-        assert_eq!(claims.request(2), Consent::Ask, "a new connection asks again");
+        assert_eq!(claims.request(1, now), Consent::Allowed);
+        assert_eq!(claims.request(2, now), Consent::Ask, "a new connection asks again");
     }
 
     #[test]
     fn an_answer_ends_when_blind_signing_changes() {
         let (blind, checked) = ((1, true), (1, false));
+        let now = Instant::now();
         let mut claims = UncheckedClaims::new();
-        claims.request(blind);
+        claims.request(blind, now);
         assert!(claims.answer(blind, true));
-        assert_eq!(claims.request(checked), Consent::Ask);
+        assert_eq!(claims.request(checked, now), Consent::Ask);
         assert!(claims.answer(checked, false));
-        assert_eq!(claims.request(blind), Consent::Ask, "the first answer isn't remembered");
+        assert_eq!(claims.request(blind, now), Consent::Ask, "the first answer isn't remembered");
     }
 
     #[test]
     fn a_refusal_lasts_for_the_session() {
+        let now = Instant::now();
         let mut claims = UncheckedClaims::new();
-        claims.request(1);
+        claims.request(1, now);
         assert!(claims.answer(1, false));
-        assert_eq!(claims.request(1), Consent::Refused);
+        assert_eq!(claims.request(1, now), Consent::Refused);
         assert!(!claims.answer(1, true), "an old prompt can't change the answer");
     }
 
     #[test]
-    fn a_closed_prompt_is_not_a_refusal() {
+    fn a_missed_prompt_asks_again_later() {
+        let now = Instant::now();
         let mut claims = UncheckedClaims::new();
-        claims.request(1);
-        assert!(!claims.dismiss(2));
-        assert!(claims.dismiss(1));
+        claims.request(1, now);
+        assert!(!claims.dismiss(2, now));
+        assert!(claims.dismiss(1, now));
         assert!(!claims.answer(1, true), "a closed prompt can't be answered");
-        assert_eq!(claims.request(1), Consent::Ask);
+        let almost = now + ASK_AGAIN_AFTER - Duration::from_secs(1);
+        assert_eq!(claims.request(1, almost), Consent::Missed);
+        assert_eq!(claims.request(1, now + ASK_AGAIN_AFTER), Consent::Ask, "being refused doesn't extend the wait");
+        assert!(claims.answer(1, true));
+        assert!(!claims.dismiss(1, now), "an answered prompt can't be closed");
+        assert_eq!(claims.request(1, now), Consent::Allowed);
     }
 
     #[test]
     fn closing_a_prompt_keeps_an_answer_already_given() {
+        let now = Instant::now();
         for (allowed, consent) in [(true, Consent::Allowed), (false, Consent::Refused)] {
             let mut claims = UncheckedClaims::new();
-            claims.request(1);
+            claims.request(1, now);
             claims.answer(1, allowed);
-            assert!(!claims.dismiss(1));
-            assert_eq!(claims.request(1), consent);
+            assert!(!claims.dismiss(1, now));
+            assert_eq!(claims.request(1, now), consent);
         }
     }
 
     #[test]
     fn a_late_answer_does_not_cover_a_new_session() {
+        let now = Instant::now();
         let mut claims = UncheckedClaims::new();
-        claims.request(1);
-        claims.request(2);
+        claims.request(1, now);
+        claims.request(2, now);
         assert!(!claims.answer(1, true));
-        assert_eq!(claims.request(2), Consent::Refused);
+        assert_eq!(claims.request(2, now), Consent::Refused);
+    }
+
+    #[test]
+    fn a_new_session_asks_right_after_a_missed_prompt() {
+        let now = Instant::now();
+        let mut claims = UncheckedClaims::new();
+        claims.request(1, now);
+        assert!(claims.dismiss(1, now));
+        assert_eq!(claims.request(2, now), Consent::Ask);
     }
 }

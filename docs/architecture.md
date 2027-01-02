@@ -77,8 +77,9 @@ app can use `SubtractAndSplitSecretWithProofs` instead. The device then asks
 phone could use such a claim to work out the key of a coin you already have, and
 spend it without the device from then on. Declining refuses every unchecked
 claim. Either answer lasts until the next login, or until blind signing is
-turned on or off. Without an answer the prompt closes after 60 seconds, and the
-next claim asks again.
+turned on or off. Without an answer the prompt closes after 60 seconds, and
+unchecked claims are refused for two minutes before one can ask again.
+Otherwise the SDK's retries would fill the device with prompts.
 
 ## Sending
 

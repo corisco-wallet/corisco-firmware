@@ -36,6 +36,8 @@ const ATT_OVERHEAD: u16 = 3;
 /// The app waits for the answer and sends nothing else meanwhile, so a prompt can't stay open.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
+const CLAIM_MISSED: &str = "receiving was not confirmed on the device, try again in a few minutes";
+
 fn uuid(id: u128) -> BleUuid {
     BleUuid::Uuid128(id.to_le_bytes())
 }
@@ -225,10 +227,11 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
             };
             // Also with blind signing on: the answer can tell the phone a coin's key, which it would
             // still have after blind signing is turned off.
-            let consent = signer.unchecked_claims.lock().unwrap().request(scope);
+            let consent = signer.unchecked_claims.lock().unwrap().request(scope, Instant::now());
             match consent {
                 Consent::Allowed => return defer(claim),
                 Consent::Refused => err("receiving was not allowed on the device"),
+                Consent::Missed => err(CLAIM_MISSED),
                 Consent::Ask => {
                     let claim = Box::new(UncheckedClaimRequest { claim, signer: signer.clone(), scope });
                     if signer.confirm_tx.send(Confirmation::UncheckedClaim(claim)).is_err() {
@@ -511,8 +514,8 @@ fn complete_unchecked_claim(request: UncheckedClaimRequest, accept: bool) {
 
 fn dismiss_unchecked_claim(request: UncheckedClaimRequest) {
     let UncheckedClaimRequest { claim, signer, scope } = request;
-    if signer.unchecked_claims.lock().unwrap().dismiss(scope) && claim.responder().is_live() {
-        claim.responder().send(&err("receiving was not confirmed on the device"));
+    if signer.unchecked_claims.lock().unwrap().dismiss(scope, Instant::now()) && claim.responder().is_live() {
+        claim.responder().send(&err(CLAIM_MISSED));
     }
 }
 
