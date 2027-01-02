@@ -163,7 +163,8 @@ Everything except `GetDeviceInfo` also needs an approved login (see [Login](#log
 | `ClaimLeaf` | None: needs the provider's signature, also when blind signing is on |
 | `Sign` | Prompts unless the leaf was claimed on this device and the app sent `false` (and never when blind signing is on, the default) |
 | `Commit`, `GetLeafPublicKey`, `GetIdentityPublicKey`, `GetDepositPublicKey` | None (no fund-moving signature) |
-| `SignSchnorrIdentity`, `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
+| `SignEcdsaIdentity` | None (auth signatures, not a leaf spend) |
+| `SignSchnorrIdentity` | Always refused: no app uses it, and the identity key can also take the refund of an unfinished payment |
 | `SubtractAndSplitSecretWithProofs` | Prompts once per login, also when blind signing is on |
 | `SubtractSplitAndEncrypt`, `DecryptEciesToPublicKey` | None (key plumbing; the signature that follows is gated) |
 | `GetDeviceInfo` | None (model id/name, firmware and protocol version; v0.1.3 and older answer `Error`) |

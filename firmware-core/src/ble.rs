@@ -139,9 +139,8 @@ fn handle_request(signer: &Arc<Signer>, responder: ResponseChannel, req: Request
         Request::GetLeafPublicKey { leaf_id } => {
             return defer(Work::GetLeafPublicKey { signer: signer.clone(), leaf_id, responder })
         }
-        Request::SignSchnorrIdentity { message } => {
-            return defer(Work::SignSchnorrIdentity { signer: signer.clone(), message, responder })
-        }
+        // No app uses it, and a signature over unknown bytes could take a payment's refund.
+        Request::SignSchnorrIdentity { .. } => err("SignSchnorrIdentity is not supported"),
         Request::SignEcdsaIdentity { message, compact } => {
             return defer(Work::SignEcdsaIdentity { signer: signer.clone(), message, compact, responder })
         }
@@ -609,11 +608,6 @@ enum Work {
         leaf_id: String,
         responder: ResponseChannel,
     },
-    SignSchnorrIdentity {
-        signer: Arc<Signer>,
-        message: Vec<u8>,
-        responder: ResponseChannel,
-    },
     SignEcdsaIdentity {
         signer: Arc<Signer>,
         message: Vec<u8>,
@@ -663,7 +657,6 @@ impl Work {
         match self {
             Self::Commit { responder, .. }
             | Self::GetLeafPublicKey { responder, .. }
-            | Self::SignSchnorrIdentity { responder, .. }
             | Self::SignEcdsaIdentity { responder, .. }
             | Self::SubtractAndSplitSecretWithProofs { responder, .. }
             | Self::DecryptEciesToPublicKey { responder, .. }
@@ -703,10 +696,6 @@ pub fn run_deferred(req: DeferredRequest) {
                 Err(e) => err(format!("{e:?}")),
             };
             responder.send(&response);
-        }
-        Work::SignSchnorrIdentity { signer, message, responder } => {
-            let sig = corisco_crypto_core::sign_schnorr(&signer.roots.identity.private_key, &message);
-            responder.send(&Response::Signature { signature: sig.to_bytes().to_vec() });
         }
         Work::SignEcdsaIdentity { signer, message, compact, responder } => {
             // DER unless `compact`: the SDK's auth flow omits `compact`, and spark_authn rejects

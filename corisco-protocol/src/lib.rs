@@ -58,6 +58,7 @@ pub enum Request {
     GetLeafPublicKey {
         leaf_id: String,
     },
+    /// Always answers `Error`: the device can't tell what it would be signing.
     SignSchnorrIdentity {
         message: Vec<u8>,
     },
